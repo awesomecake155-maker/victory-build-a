@@ -208,7 +208,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         // `VICTORY_SKIP_PIPELINES`: never made, so never waited for.
-        if super::creates_skipped(&p.shaders) {
+        if super::skip_create(&p.shaders, "ready") {
             return None;
         }
         start(p, REQUESTED);
@@ -232,6 +232,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
 /// that is making it); whether it has a host pipeline.
 pub(crate) fn now(p: &Arc<Pending>) -> bool {
+    // Do not compile a skipped pipeline on this thread (the BVH builder
+    // waits on `now`; a hang in the driver would stall it).
+    if super::skip_create(&p.shaders, "now") {
+        return false;
+    }
     p.make();
     p.made.get().is_some_and(|made| made.is_some())
 }
@@ -425,7 +430,7 @@ static AVAILABLE: Condvar = Condvar::new();
 fn start(p: &Arc<Pending>, priority: u8) {
     // A skipped pipeline is never made (its draws are dropped): a few hang
     // the driver's compiler and would hold the queue.
-    if super::creates_skipped(&p.shaders) {
+    if super::skip_create(&p.shaders, "start") {
         return;
     }
     if p.queue_state.load(Ordering::Relaxed) >= priority {
@@ -650,6 +655,43 @@ mod tests {
         assert!(Arc::ptr_eq(&queue.pop(true, 1).unwrap(), &screen));
         assert!(queue.pop(true, 1).is_none());
         assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &world));
+    }
+
+    /// `ready`, `start`, and `now` all honour the skip list: no wait, no
+    /// queue, and `Pending::made` is left empty (not a stored miss).
+    #[test]
+    fn skipped_pipeline_is_not_queued_or_waited_for() {
+        let s = super::super::shader("compute", b"skip-ready-path");
+        let p = Arc::new(Pending::new(vec![s.clone()], None));
+        super::super::with_skip_hashes(&[s.hash.as_str()], || {
+            let started = Instant::now();
+            assert!(ready(&p).is_none());
+            assert!(
+                started.elapsed() < Duration::from_millis(50),
+                "a skipped pipeline must not wait for the make budget"
+            );
+            assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+            assert!(p.made.get().is_none());
+            assert!(!now(&p));
+            assert!(p.made.get().is_none());
+            start(&p, EARLY);
+            start(&p, REQUESTED);
+            assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+            assert!(p.made.get().is_none());
+        });
+    }
+
+    /// An empty skip list (env unset / `none`) does not block creation.
+    #[test]
+    fn unset_skip_list_does_not_block_creation_paths() {
+        // No shaders: `HostPipeline::new` refuses quickly, as in
+        // `first_use_is_made_by_a_worker`.
+        let p = Arc::new(Pending::new(Vec::new(), None));
+        super::super::with_skip_hashes(&[], || {
+            assert!(!super::super::creates_skipped(&p.shaders));
+            assert!(ready(&p).is_none());
+            assert_ne!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        });
     }
 
     #[test]

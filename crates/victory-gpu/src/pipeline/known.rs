@@ -245,7 +245,14 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         each(*n, None);
         let began = std::time::Instant::now();
         let made = parse(entry, &mut read)
-            .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
+            .and_then(|(shaders, g)| {
+                // Do not compile a skipped pipeline, and do not rewrite the
+                // book: `make` only reads `known-pipelines.bin`.
+                if super::skip_create(&shaders, "warm") {
+                    return None;
+                }
+                HostPipeline::new(&shaders, g.as_deref())
+            })
             .is_some();
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
@@ -479,6 +486,47 @@ mod tests {
         let mut seen = Vec::new();
         assert_eq!(walk_shaders(&dir, |stage, hash, at, len| seen.push((stage, hash[0], at, len))), one);
         assert_eq!(seen, [(5, 9, 37, 4)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Warm `make` honours the skip list and only reads the book: the files
+    /// are left as they were, so unsetting the env var later can still make
+    /// the pipeline without a cache wipe.
+    #[test]
+    fn warm_make_skips_without_rewriting_the_book() {
+        let dir = std::env::temp_dir().join(format!("victory-known-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let container = b"skip-warm-shader-bytes";
+        let full = *blake3::hash(container).as_bytes();
+        let mut shaders = vec![5u8];
+        shaders.extend(full);
+        shaders.extend((container.len() as u32).to_le_bytes());
+        shaders.extend(container);
+        std::fs::write(dir.join(SHADERS), &shaders).unwrap();
+        let mut entry = vec![0u8; 16];
+        entry.push(1);
+        entry.push(5);
+        entry.extend(full);
+        entry.push(0);
+        let mut pipelines = Vec::new();
+        pipelines.extend((entry.len() as u32).to_le_bytes());
+        pipelines.extend(&entry);
+        std::fs::write(dir.join(PIPELINES), &pipelines).unwrap();
+        let before_p = std::fs::read(dir.join(PIPELINES)).unwrap();
+        let before_s = std::fs::read(dir.join(SHADERS)).unwrap();
+        let hash = super::super::shader("compute", container).hash.clone();
+        let mut results = Vec::new();
+        super::super::with_skip_hashes(&[hash.as_str()], || {
+            make(&dir, &[0], |n, r| results.push((n, r)));
+        });
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert_eq!(results[0], (0, None));
+        let (ms, made) = results[1].1.expect("finished");
+        assert!(!made, "skipped warm create must not make a host pipeline");
+        assert!(ms >= 0.0);
+        assert_eq!(std::fs::read(dir.join(PIPELINES)).unwrap(), before_p);
+        assert_eq!(std::fs::read(dir.join(SHADERS)).unwrap(), before_s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

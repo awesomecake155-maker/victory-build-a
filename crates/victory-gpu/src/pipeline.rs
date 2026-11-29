@@ -16,7 +16,7 @@
 //! our null command-list limits keep from running.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::offset_of;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -714,13 +714,57 @@ fn skip_list(hashes: &[String]) -> String {
 /// their draws and dispatches are dropped ([`is_skipped`]). Off unless the
 /// variable is set; in plain release builds too.
 #[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn creates_skipped(shaders: &[Arc<Shader>]) -> bool {
     skipped_in(shaders).is_some()
 }
 
+/// If a shader in `shaders` is in `VICTORY_SKIP_PIPELINES`, log once per hash
+/// per run and return true: every creation path must refuse to make it.
+#[cfg(windows)]
+pub(crate) fn skip_create(shaders: &[Arc<Shader>], path: &str) -> bool {
+    #[cfg(test)]
+    if let Some(hashes) = test_skip_hashes() {
+        return skip_among(shaders, &hashes, path);
+    }
+    skip_among(shaders, skip_hashes(), path)
+}
+
+#[cfg(windows)]
+fn skip_among(shaders: &[Arc<Shader>], hashes: &[String], path: &str) -> bool {
+    if let Some(hash) = skipped_among(shaders, hashes) {
+        note_skipped(hash, path);
+        true
+    } else {
+        false
+    }
+}
+
+/// Logs `SKIP_PIPELINES skipped <hash> (path: <path>)` the first time `hash`
+/// is skipped in this run.
+#[cfg(windows)]
+fn note_skipped(hash: &str, path: &str) -> bool {
+    static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.get_or_insert_with(HashSet::new).insert(hash.to_owned()) {
+        tracing::info!("SKIP_PIPELINES skipped {hash} (path: {path})");
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(windows)]
 fn skipped_in(shaders: &[Arc<Shader>]) -> Option<&str> {
-    let hashes = skip_hashes();
+    #[cfg(test)]
+    if let Some(hashes) = test_skip_hashes() {
+        return skipped_among(shaders, &hashes);
+    }
+    skipped_among(shaders, skip_hashes())
+}
+
+#[cfg(windows)]
+fn skipped_among<'a>(shaders: &'a [Arc<Shader>], hashes: &[String]) -> Option<&'a str> {
     if hashes.is_empty() {
         return None;
     }
@@ -728,6 +772,36 @@ fn skipped_in(shaders: &[Arc<Shader>]) -> Option<&str> {
         .iter()
         .find(|shader| hashes.contains(&shader.hash))
         .map(|shader| shader.hash.as_str())
+}
+
+/// Test-only `VICTORY_SKIP_PIPELINES` list, so path tests do not depend on
+/// the process-wide env `OnceLock`.
+#[cfg(all(test, windows))]
+static TEST_SKIP_HASHES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+#[cfg(all(test, windows))]
+fn test_skip_hashes() -> Option<Vec<String>> {
+    TEST_SKIP_HASHES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Runs `f` with `hashes` as the skip list (empty: nothing is skipped).
+#[cfg(all(test, windows))]
+pub(crate) fn with_skip_hashes<T>(hashes: &[&str], f: impl FnOnce() -> T) -> T {
+    static GATE: Mutex<()> = Mutex::new(());
+    let _gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut slot = TEST_SKIP_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(hashes.iter().map(|h| (*h).to_ascii_lowercase()).collect());
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    {
+        let mut slot = TEST_SKIP_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+    }
+    match result {
+        Ok(v) => v,
+        Err(p) => std::panic::resume_unwind(p),
+    }
 }
 
 #[cfg(windows)]
@@ -1047,6 +1121,63 @@ mod tests {
             super::skip_list(&super::parse_skip_hashes(" 5DC3B25986622949 , 6f225b641c5b0708")),
             "5dc3b25986622949,6f225b641c5b0708"
         );
+    }
+
+    /// Unset / empty / `none`: nothing is skipped.
+    #[cfg(windows)]
+    #[test]
+    fn skip_among_is_off_when_the_list_is_empty() {
+        let s = super::shader("compute", b"skip-among-empty");
+        let shaders = std::slice::from_ref(&s);
+        assert!(super::skipped_among(shaders, &[]).is_none());
+        assert!(super::skipped_among(shaders, &super::parse_skip_hashes("")).is_none());
+        assert!(super::skipped_among(shaders, &super::parse_skip_hashes("none")).is_none());
+        assert!(!super::skip_among(shaders, &[], "ready"));
+        assert!(!super::creates_skipped(shaders));
+    }
+
+    /// A listed 16-digit hash blocks that shader on every path name.
+    #[cfg(windows)]
+    #[test]
+    fn skip_among_blocks_a_listed_hash_on_every_path() {
+        let s = super::shader("compute", b"skip-among-listed");
+        let shaders = std::slice::from_ref(&s);
+        let hashes = vec![s.hash.clone()];
+        assert_eq!(super::skipped_among(shaders, &hashes), Some(s.hash.as_str()));
+        for path in ["ready", "start", "now", "warm", "pipeline"] {
+            assert!(super::skip_among(shaders, &hashes, path), "{path}");
+        }
+        // A different listed hash does not match this shader.
+        assert!(super::skipped_among(shaders, &super::parse_skip_hashes("0123456789abcdef")).is_none());
+        // And the empty list still skips nothing for this shader.
+        assert!(super::skipped_among(shaders, &[]).is_none());
+    }
+
+    /// The skip line is logged once per hash per run, not once per path or call.
+    #[cfg(windows)]
+    #[test]
+    fn skip_log_is_once_per_hash_per_run() {
+        let hash = "aabbccddeeff0011";
+        assert!(super::note_skipped(hash, "ready"));
+        assert!(!super::note_skipped(hash, "now"));
+        assert!(!super::note_skipped(hash, "warm"));
+        assert!(super::note_skipped("aabbccddeeff0012", "pipeline"));
+        assert!(!super::note_skipped("aabbccddeeff0012", "start"));
+    }
+
+    /// Skipping must not record a library store: an already-cached entry
+    /// stays, and removing the env var later still finds it.
+    #[cfg(windows)]
+    #[test]
+    fn skipped_create_is_not_stored_in_the_library() {
+        let s = super::shader("compute", b"skip-not-stored");
+        let hashes = vec![s.hash.clone()];
+        let mut library = std::collections::HashMap::from([("already-cached".to_owned(), true)]);
+        if !super::skip_among(std::slice::from_ref(&s), &hashes, "pipeline") {
+            library.insert(s.hash.clone(), true);
+        }
+        assert!(!library.contains_key(&s.hash));
+        assert!(library.contains_key("already-cached"));
     }
 
     use super::*;

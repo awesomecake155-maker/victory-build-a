@@ -415,6 +415,13 @@ impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
+        // `VICTORY_SKIP_PIPELINES`: every host-pipeline creation path comes
+        // through here (`Pending::make` / `now` / workers, and `known::make`
+        // warm). Return before `library::pipeline` so a skipped PSO is
+        // neither loaded nor stored; the on-disk library stays as it was.
+        if super::skip_create(shaders, "pipeline") {
+            return None;
+        }
         // For the report when the host device is removed: what this thread
         // has in the library from here on.
         super::library::label(format!("{shaders:?}"));
