@@ -5,6 +5,10 @@
 //! only in builds with the `diagnostics` feature; a plain release build
 //! logs info and above whatever the filter asks for.
 
+use std::fs::File;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -16,6 +20,42 @@ const CAP: LevelFilter = if cfg!(feature = "diagnostics") {
 } else {
     LevelFilter::INFO
 };
+
+/// The per-run log file, once `also_log_to` has been called.
+static FILE: OnceLock<Mutex<File>> = OnceLock::new();
+
+/// Also writes every line to `file` from now on.
+pub fn also_log_to(file: File) {
+    let _ = FILE.set(Mutex::new(file));
+}
+
+/// Writes to stderr and, once set, to the log file.
+#[derive(Clone, Copy)]
+struct Tee;
+
+struct TeeWriter;
+
+impl Write for TeeWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(file) = FILE.get() {
+            if let Ok(mut file) = file.lock() {
+                let _ = file.write_all(buf);
+            }
+        }
+        let _ = std::io::stderr().write_all(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stderr().flush()
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Tee {
+    type Writer = TeeWriter;
+    fn make_writer(&'a self) -> TeeWriter {
+        TeeWriter
+    }
+}
 
 pub fn init(default_level: &str) {
     let filter = std::env::var("VICTORY_LOG")
@@ -30,7 +70,8 @@ pub fn init(default_level: &str) {
             tracing_subscriber::fmt::layer()
                 .with_target(true)
                 .with_timer(LocalTime)
-                .with_writer(std::io::stderr),
+                .with_ansi(false)
+                .with_writer(Tee),
         )
         .try_init();
 }

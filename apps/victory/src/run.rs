@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -36,6 +36,30 @@ fn check_cpu_features() -> Result<()> {
 }
 
 #[cfg(windows)]
+/// Each run keeps its own log in <data>\logs, never in the repo. If that fails the run goes on
+/// without a file; a panic is logged either way.
+fn attach_run_log(cfg: &victory_core::Config) {
+    match open_run_log(cfg) {
+        Ok(log) => tracing::info!("run log {}", log.display()),
+        Err(e) => tracing::warn!("no run log file: {e:#}"),
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("{info}");
+        previous(info);
+    }));
+}
+
+#[cfg(windows)]
+fn open_run_log(cfg: &victory_core::Config) -> Result<PathBuf> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let log = cfg.data_subdir("logs")?.join(format!("run-{secs}-{}.log", std::process::id()));
+    let file = std::fs::File::create(&log).with_context(|| format!("creating {}", log.display()))?;
+    victory_core::logging::also_log_to(file);
+    Ok(log)
+}
+
+#[cfg(windows)]
 pub fn run(
     exe: &Path,
     unimplemented: Unimplemented,
@@ -53,6 +77,7 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
+    attach_run_log(&cfg);
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = victory_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
