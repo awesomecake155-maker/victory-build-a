@@ -418,7 +418,7 @@ fn journal_mut() -> std::sync::RwLockWriteGuard<'static, Journal> {
     j
 }
 
-/// Renderer port #7 (`VICTORY_PORT_JOURNAL=1`, off by default; read here,
+/// Renderer port #7 (`VICTORY_PORT_JOURNAL`, on by default, `=0` disables it; read here,
 /// and A/B-able in one run with `VICTORY_AB=<s>,VICTORY_PORT_JOURNAL`): the
 /// journal's lock no longer makes the threads that read it wait for those
 /// that note in it, nor those for each other, unless the standing asking
@@ -471,7 +471,7 @@ pub(crate) fn port_journal() -> bool {
     }
     // Read here: the switch of renderer port #7.
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_PORT_JOURNAL").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| std::env::var("VICTORY_PORT_JOURNAL").map_or(true, |v| v.trim() != "0"))
 }
 
 #[cfg(test)]
@@ -1319,7 +1319,7 @@ pub(crate) fn light() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_LIGHT_REFRESH").is_none_or(|v| v != "0"))
 }
 
-/// Renderer port #6 (`VICTORY_PORT_GUARD=1`, off by default; read here, and
+/// Renderer port #6 (`VICTORY_PORT_GUARD`, on by default, `=0` disables it; read here, and
 /// A/B-able in one run with `VICTORY_AB=<s>,VICTORY_PORT_GUARD`): the guards'
 /// one lock no longer makes the title's write faults, and the refreshes'
 /// looks at view memory, wait for one another.
@@ -1365,7 +1365,7 @@ pub(crate) fn port_guard() -> bool {
     }
     // Read here: the switch of renderer port #6.
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_PORT_GUARD").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| std::env::var("VICTORY_PORT_GUARD").map_or(true, |v| v.trim() != "0"))
 }
 
 /// With renderer port #6: whether a submission's look at which refreshes
@@ -1485,7 +1485,7 @@ pub(crate) fn port_guard_line(frames: f64) {
         return;
     }
     tracing::info!(
-        "renderer port 6 (VICTORY_PORT_GUARD=1) per frame: faults opened under the shared lock {:.1} ({:.2} ms waiting for it), \
+        "renderer port 6 (VICTORY_PORT_GUARD, on by default, =0 disables it) per frame: faults opened under the shared lock {:.1} ({:.2} ms waiting for it), \
          refreshes' guards done shared {:.1}, blocks left written for want of their claim {:.1}, spins for claims {:.0}; \
          blocks found hot {:.1}, rests longer for it {:.1} (VICTORY_GUARD_HOT); kernel askings left out for view memory {:.1}",
         n[P6_FAULTS],

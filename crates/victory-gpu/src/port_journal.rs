@@ -1,5 +1,5 @@
 //! Renderer port #7: the submitting lane's last waits
-//! (`VICTORY_PORT_JOURNAL=1`, off by default; the switch is
+//! (`VICTORY_PORT_JOURNAL`, on by default, `=0` disables it; the switch is
 //! [`crate::watch::port_journal`]).
 //!
 //! What the lane ("victory-submit", `crate::queue`'s line) waited for most
@@ -146,7 +146,7 @@ pub(crate) fn line(frames: f64) {
     // covers both).
     let (on_ms, off_ms) = (s[HEAPS_NS_ON] / 1e6 / f, s[HEAPS_NS_OFF] / 1e6 / f);
     tracing::info!(
-        "renderer port 7 (VICTORY_PORT_JOURNAL=1) per frame: heaps' records: the lane waited {on_ms:.2} ms ({:.1} preparings) with \
+        "renderer port 7 (VICTORY_PORT_JOURNAL, on by default, =0 disables it) per frame: heaps' records: the lane waited {on_ms:.2} ms ({:.1} preparings) with \
          the switch, {off_ms:.2} ms ({:.1}) without; {:.1} rounds asked for at the title's submit, {:.1} preparings found theirs \
          asked earlier, {:.1} asked it at the preparing, {:.1} had no mark; {:.1} preparings wrote a heap's memory; journal: {}",
         s[HEAPS_ON] / f,

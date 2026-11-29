@@ -1,3 +1,21 @@
+## Build A (awesomecake155-maker)
+
+This is "Build A": a build based on VI-BR-PORT (the 8 GB variant of the VIctory
+Xbox Series X|S compatibility layer), licensed under GPL-3.0 (see `LICENSE`).
+Based on VI-BR-PORT: https://github.com/edsuuu/VI-BR-PORT (itself a VIctory fork)
+
+Changes in this build:
+
+- Port guard fix (renderer port #6) and port journal fix (renderer port #7).
+- Both are now ON by default. Set `VICTORY_PORT_GUARD=0` or
+  `VICTORY_PORT_JOURNAL=0` to disable either one.
+
+Upstream range: `accf24b..c0fefb2`. Modified 2026-11-28.
+
+Original README below
+
+---
+
 # VI-BR-PORT: a versão para placas de 8 GB
 
 Camada de compatibilidade que roda no Windows, de forma nativa, a versão de
