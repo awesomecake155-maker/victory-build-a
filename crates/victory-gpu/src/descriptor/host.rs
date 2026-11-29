@@ -2557,20 +2557,41 @@ impl HostHeap {
     }
 
     /// Gives back `n` dynamic slots from `first` (an index [`dynamic`]
-    /// returned).
+    /// returned). Retires the resources the slots were keeping when their
+    /// recorded commands cannot run again (`retire_resources`).
     ///
     /// [`dynamic`]: HostHeap::dynamic
-    pub(crate) fn release(&self, first: u32, n: u32) {
+    pub(crate) fn release(&self, first: u32, n: u32, retire_resources: bool) {
         let Some(at) = first.checked_sub(self.count) else {
             return;
         };
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let end = (at + n).min(self.dynamic) as usize;
-        if let Some(slots) = guard.1.get_mut(at as usize..end) {
-            let given = slots.iter().filter(|taken| **taken).count() as u32;
+        let mut retired = Vec::new();
+        {
+            let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            let end = at.saturating_add(n).min(self.dynamic) as usize;
+            let Some(slots) = guard.1.get_mut(at as usize..end) else {
+                return;
+            };
+            let mut given = 0;
+            for (taken, kept) in slots.iter_mut().zip(&self.kept[first as usize..]) {
+                if std::mem::take(taken) {
+                    given += 1;
+                    // Take the owner before another allocation can publish a
+                    // new one in this slot.
+                    if retire_resources
+                        && let Some(resource) = kept.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    {
+                        retired.push(resource);
+                    }
+                }
+            }
             self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
             self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-            slots.fill(false);
+        }
+        // Use the normal submission retirement path with the slot locks
+        // and allocator lock released.
+        for resource in retired {
+            crate::host::retire_resource(resource);
         }
     }
 
@@ -5933,9 +5954,31 @@ void BY_FLOATS_OR_NOT(uint3 id : SV_DispatchThreadID) {
         assert_eq!((a, b), (4, 4 + heap.dynamic - 100));
         // 40 left at the end: 50 do not fit until something is given back.
         assert_eq!(heap.dynamic(50), None);
-        heap.release(a, 50);
+        heap.release(a, 50, true);
         assert_eq!(heap.dynamic(50), Some(4));
         assert_eq!(heap.dynamic(40), Some(4 + heap.dynamic - 40));
+    }
+
+    #[test]
+    fn releasing_dynamic_slots_retires_only_their_kept_resources() {
+        let (Some(host), Some(heap)) = (host(), HostHeap::new(false, 4)) else {
+            eprintln!("no host descriptor heap; skipped");
+            return;
+        };
+        let (buffer, _) = host.upload_buffer(256).expect("upload buffer");
+        let first = heap.dynamic(2).expect("two dynamic slots");
+        for slot in [0, first, first + 1] {
+            heap.keep(slot, Some(buffer.clone()));
+            assert!(heap.kept_in(slot).is_some());
+        }
+        // A title slot and the neighbouring dynamic slot keep theirs.
+        heap.release(first, 1, true);
+        assert!(heap.kept_in(first).is_none());
+        assert!(heap.kept_in(0).is_some());
+        assert!(heap.kept_in(first + 1).is_some());
+        // A recording that can run again (`tables_done(false)`) keeps them.
+        heap.release(first + 1, 1, false);
+        assert!(heap.kept_in(first + 1).is_some());
     }
 
     #[test]
@@ -5951,17 +5994,17 @@ void BY_FLOATS_OR_NOT(uint3 id : SV_DispatchThreadID) {
         assert_eq!((first, left, right, rest), (4, 5, 7, 9));
 
         // Reallocating the left half puts the cursor back in the middle.
-        heap.release(left, 2);
+        heap.release(left, 2, true);
         assert_eq!(heap.dynamic(2), Some(left));
-        heap.release(left, 2);
-        heap.release(right, 2);
+        heap.release(left, 2, true);
+        heap.release(right, 2, true);
         assert_eq!(heap.dynamic(4), Some(left));
         assert_eq!(heap.dynamic(1), None);
 
         // A free slot at each physical end does not form a two-slot range.
-        heap.release(first, 1);
+        heap.release(first, 1, true);
         let last = first + heap.dynamic - 1;
-        heap.release(last, 1);
+        heap.release(last, 1, true);
         assert_eq!(heap.dynamic(2), None);
     }
 }

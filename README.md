@@ -48,6 +48,13 @@ These are not defaults: the paths (`VICTORY_GAME_DIR`, `VICTORY_CACHE_DIR`,
 guard and port journal are not in the list either; they are on in the code
 unless set to `0`.
 
+These are also on in the code unless set to `0`, and each logs one startup line
+(`<name> on` or `<name> off`):
+
+- `VICTORY_SLOT_RETIRE`: freed dynamic descriptor slots retire the buffers they
+  kept once the recording that used them cannot run again (from VIctory-NVIDIA
+  `e164ff4f`).
+
 Console defaults to series-s (pass `--console series-x` to override). The
 launcher cannot pass flags, so it always runs series-s.
 

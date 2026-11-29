@@ -685,15 +685,28 @@ pub(crate) fn with_heap<T>(heap: usize, f: impl FnOnce(&Heap) -> T) -> Option<T>
 
 /// Gives back dynamic slots of the host heap behind the title heap at
 /// `heap`, if that heap still exists.
+/// Only retire their resources when the host recording cannot run again
+/// (`retire_resources`), and only with [`slot_retire`].
 #[cfg(windows)]
-pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32) {
+pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32, retire_resources: bool) {
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     if heaps.iter().any(|&(_, _, h)| h == heap)
         // SAFETY: registered heaps are live (removed when dropped).
         && let Some(Some(host)) = unsafe { &*(heap as *const Heap) }.host.get()
     {
-        host.release(first, n);
+        host.release(first, n, retire_resources && slot_retire());
     }
+}
+
+/// `VICTORY_SLOT_RETIRE` (on unless `0`; ported from VIctory-NVIDIA
+/// `e164ff4f`): freed dynamic descriptor slots hand the host resources they
+/// kept to the submission retirement path (`crate::host::retire_resource`)
+/// when the recording that used them cannot run again. `0`: the slots keep
+/// them until they are next written, as before.
+#[cfg(windows)]
+pub(crate) fn slot_retire() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SLOT_RETIRE").is_none_or(|v| v != "0"))
 }
 
 /// (`VICTORY_MEMORY_OWNERS=1`) Every host heap's slots, by the interface
@@ -1736,7 +1749,7 @@ mod tests {
         };
         assert_ne!(offset, u32::MAX, "the table found no dynamic slots");
         let next = host_heap.dynamic(1).expect("a dynamic slot");
-        host_heap.release(next, 1);
+        host_heap.release(next, 1, true);
         drop(state);
         slot::<extern "system" fn(This) -> u32>(h, 0x10)(h);
         assert_eq!(

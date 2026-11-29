@@ -172,7 +172,9 @@ pub(crate) fn tables_done(lists: &[This]) {
         // SAFETY: the title passes our lists.
         let list = unsafe { &*this.cast::<List>() };
         if list.earlier.is_empty() {
-            list.state.lock().unwrap_or_else(|e| e.into_inner()).tables_done();
+            // An attached recording can still be submitted again. Preserve
+            // owners until the recycled slots are overwritten, as before.
+            list.state.lock().unwrap_or_else(|e| e.into_inner()).tables_done(false);
         }
     }
 }
