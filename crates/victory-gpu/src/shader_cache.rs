@@ -77,6 +77,8 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_BOUNDS",
             // Whether the ray-tracing node test always misses.
             "VICTORY_RT_MISS",
+            // Per-instruction EXEC guards when pruning dead join edges.
+            "VICTORY_LANE_GUARDS",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
@@ -114,10 +116,20 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
     Ok(MISSES.load(Ordering::Relaxed) == misses)
 }
 
+/// Translates `container`, tagging the work with the 16-hex BLAKE3 prefix
+/// used as `shader.hash` in the run log so [`victory_shader::resource`] can
+/// name a lane-guard change.
+fn translate_container(c: &[u8]) -> Result<HostShader, String> {
+    let hex = blake3::hash(c).to_hex();
+    victory_shader::resource::with_shader_hash(&hex[..16], || {
+        victory_shader::emit::translate(c).map_err(|e| e.to_string())
+    })
+}
+
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
+    let translate = translate_container;
     match CACHE.get() {
         Some(cache) => {
             let host_wave = victory_shader::emit::host_settings()[0];
@@ -208,6 +220,10 @@ pub(crate) fn translations_line() {
         last.as_secs_f64(),
         TRANSLATING_US.load(Ordering::Relaxed) as f64 / 1e6,
         first.elapsed().saturating_sub(last).as_secs_f64()
+    );
+    tracing::info!(
+        "LANE-GUARDS changed {} shaders",
+        victory_shader::resource::lane_guards_changed()
     );
 }
 
