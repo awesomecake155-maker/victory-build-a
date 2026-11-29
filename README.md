@@ -5,27 +5,82 @@ Xbox Series X|S compatibility layer), licensed under GPL-3.0 (see `LICENSE`).
 Based on VI-BR-PORT: https://github.com/edsuuu/VI-BR-PORT (itself a VIctory fork)
 Original VIctory: https://github.com/Marvisak/VIctory (credits in docs/README-fxceless.md).
 
-Changes in this build:
+### Status
 
-- Port guard fix (renderer port #6) and port journal fix (renderer port #7).
-- Both are now ON by default. Set `VICTORY_PORT_GUARD=0` or
-  `VICTORY_PORT_JOURNAL=0` to disable either one.
+- Chapter 1 is reached, at about 5–6 FPS on the boat (user report).
+- Frame generation is unsupported.
+
+### Launcher setup
+
+Build A runs through the XSEmu launcher as a custom runner:
+
+- Repository: https://github.com/awesomecake155-maker/victory-build-a.git
+- Pinned commit: set by the runner (`runner.json` in the runner folder). The
+  runner currently records `b5b31e9`.
+- The launcher passes no environment variables and no command-line flags, so
+  Build A's run settings are built in (see below).
+- Precaching: unsupported.
+
+### Requirements and known issues
+
+- Requires Windows and a Direct3D 12 GPU.
+- Tested only on 16 GB RAM with an RTX 4050 Laptop GPU (6 GB VRAM). On 16 GB,
+  RAM runs close to exhaustion.
+- Water banding and black 16×16 blocks around boats. The fix for these was not
+  ported.
+- Frame generation is unsupported.
 
 ### Built-in defaults
 
 Build A sets the run settings from run `20261128-043044-138-a-39572` as defaults
-(`BUILD_A_DEFAULTS` in `apps/victory/src/main.rs`). This lets the XSEmu launcher,
-which cannot pass environment variables, run with the same settings. Each default
-is applied only if that variable is unset, so setting the same variable yourself
-overrides it. `VICTORY_LOG=info` is included, as is `VICTORY_D3D12_DRED=light`,
-which only takes effect in a `diagnostics` build. Paths (`VICTORY_GAME_DIR`,
-`VICTORY_CACHE_DIR`, `VICTORY_DATA_DIR`, `VICTORY_CONFIG`), the replaced stream
-(`VICTORY_REPLACE_STREAMS`), `VICTORY_RENDER_FPS_CSV`, and the port guard/journal
-are not defaults. The port guard and journal are on by default as described above.
+(`BUILD_A_DEFAULTS` in `apps/victory/src/main.rs`, applied by
+`apply_build_a_defaults()`). Each default is applied only if that variable is
+unset, so setting the variable yourself overrides it. The list includes
+`VICTORY_LOG=info`, `VICTORY_RELAY=2` and `VICTORY_WIDE_BACK=1`.
+`VICTORY_D3D12_DRED=light` is also in the list, but it only takes effect in a
+`diagnostics` build (`--features diagnostics`); a plain release build ignores it.
 
-Console defaults to series-s (pass `--console series-x` to override).
+These are not defaults: the paths (`VICTORY_GAME_DIR`, `VICTORY_CACHE_DIR`,
+`VICTORY_DATA_DIR`, `VICTORY_CONFIG`), `VICTORY_REPLACE_STREAMS`, and
+`VICTORY_RENDER_FPS_CSV`. The port guard and port journal are not in the list
+either; they are on in the code unless set to `0`.
 
-Upstream range: `accf24b..c0fefb2`. Modified 2026-11-28.
+Console defaults to series-s (pass `--console series-x` to override). The
+launcher cannot pass flags, so it always runs series-s.
+
+### Per-run log
+
+Each run writes `<data dir>\logs\run-<secs>-<pid>.log`. The data dir defaults
+to `%LOCALAPPDATA%\victory\data` (`VICTORY_DATA_DIR` overrides it;
+`crates/victory-core/src/config.rs`). The file holds the same output as stderr,
+without ANSI colour codes, and panics are logged to it. If the file cannot be
+created, a warning is logged and the run continues without it. Logs are never
+written into the repository. There is no rotation, so each run adds one file.
+
+### Changes in this build
+
+- `7058c33` Build A snapshot (user reports it reached Chapter 1).
+- `4c2888b` Port guard fix (renderer port #6) and port journal fix (renderer
+  port #7), both on by default. Set `VICTORY_PORT_GUARD=0` or
+  `VICTORY_PORT_JOURNAL=0` to disable either one.
+- `bee7e3d` README: credit original VIctory.
+- `4430b50` Built-in run settings and series-s console default.
+- `b5b31e9` Per-run log file for launcher runs.
+- The upstream range `accf24b..c0fefb2` named in earlier versions of this file is
+  not in this repository, so it has been removed.
+
+### Testing notes
+
+- `bee7e3d` (before the built-in defaults): launcher run of 452 s; exit
+  `0x887A0005` during the prelude; peak about 20.7 GiB; freeMinMb 10.
+- `4430b50` (Series S defaults): run of 369 s; the game exited when the user
+  closed it; no crash recorded; peak 18.03 GiB; freeMinMb 2. Exit code not
+  recorded.
+- Build A (`Play-A.cmd`, user report): run of 1201 s; exit 0; peak 21,246 MiB.
+- `b5b31e9`: release build passes with no warnings. The per-run log has not yet
+  been seen from a launcher run.
+
+Modified 2026-11-29.
 
 Original README below
 
