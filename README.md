@@ -3,6 +3,7 @@
 This is "Build A": a build based on VI-BR-PORT (the 8 GB variant of the VIctory
 Xbox Series X|S compatibility layer), licensed under GPL-3.0 (see `LICENSE`).
 Based on VI-BR-PORT: https://github.com/edsuuu/VI-BR-PORT (itself a VIctory fork)
+Original VIctory: https://github.com/Marvisak/VIctory (credits in docs/README-fxceless.md).
 
 Changes in this build:
 
