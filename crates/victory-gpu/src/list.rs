@@ -245,6 +245,21 @@ fn idle_limits() -> (usize, u64) {
     (count, 256 << 20)
 }
 
+/// Drops every idle host list at once (`VICTORY_OOM_RETRY`'s emergency
+/// reclaim in `host.rs`); the pool fills again as lists run. How many went.
+#[cfg(windows)]
+pub(crate) fn drop_idle() -> usize {
+    let gone = {
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        idle.1 = 0;
+        std::mem::take(&mut idle.0)
+    };
+    // Dropped outside the lock: their scratch goes back to the spares.
+    let n = gone.len();
+    drop(gone);
+    n
+}
+
 /// Whether host lists that have run are used again (on by default;
 /// `VICTORY_LIST_POOL=0`: each is made new and thrown away, as before).
 #[cfg(windows)]

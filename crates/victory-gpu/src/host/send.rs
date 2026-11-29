@@ -118,9 +118,31 @@ unsafe impl Send for Memory {}
 /// What submissions that have run gave back.
 static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 
-/// At most this much is kept (of the card's memory, with [`on_card`]).
+/// At most this much is kept (of the card's memory, with [`on_card`]); 128
+/// MiB instead of 768 on a PC with at most 20 GiB of RAM, with
+/// [`spare_small`] (VIctory-NVIDIA `158d3177`: these sit in shared memory,
+/// and a 16 GB PC reached Windows' 8 GiB shared cap).
 fn kept() -> u64 {
-    if on_card() { 256 << 20 } else { 768 << 20 }
+    if on_card() {
+        256 << 20
+    } else if spare_small() && small_host() {
+        128 << 20
+    } else {
+        768 << 20
+    }
+}
+
+/// `VICTORY_SEND_SPARE_SMALL` (on unless `0`): [`kept`]'s smaller cap on a
+/// small host. `0`: 768 MiB on every PC, as before.
+pub(super) fn spare_small() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SEND_SPARE_SMALL").is_none_or(|v| v != "0"))
+}
+
+/// A PC with at most 20 GiB of RAM; RAM that cannot be read is not small.
+fn small_host() -> bool {
+    static SMALL: OnceLock<bool> = OnceLock::new();
+    *SMALL.get_or_init(|| total_physical_ram().is_some_and(|bytes| bytes <= 20u64 << 30))
 }
 
 /// Whether the memory lies in the card's memory, written by the CPU through

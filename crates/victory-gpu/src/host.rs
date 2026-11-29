@@ -134,6 +134,17 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     ok.then_some(m.ullAvailPhys)
 }
 
+/// Total physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
+pub(crate) fn total_physical_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some(m.ullTotalPhys)
+}
+
 /// A line about where memory is, in every build, at most every 10 s (from
 /// the frame-rate line): the diagnostics build's memory lines cost memory
 /// and time of their own, and the bank runs that ran out were release
@@ -1045,6 +1056,8 @@ fn create() -> windows::core::Result<Host> {
         }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         tracing::info!("VICTORY_SLOT_RETIRE {}", if crate::descriptor::slot_retire() { "on" } else { "off" });
+        tracing::info!("VICTORY_OOM_RETRY {}", if oom_retry() { "on" } else { "off" });
+        tracing::info!("VICTORY_SEND_SPARE_SMALL {}", if send::spare_small() { "on" } else { "off" });
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);
@@ -1445,7 +1458,7 @@ fn take_prelude() -> Option<Prelude> {
             return Some(pool.swap_remove(at).0);
         }
     }
-    let made = host()?.make_prelude()?;
+    let made = host()?.make_state_prelude()?;
     TRIMMED[1].fetch_add(1, Ordering::Relaxed);
     TRIMMED[2].fetch_add(1, Ordering::Relaxed);
     Some(made)
@@ -1477,6 +1490,67 @@ fn give_prelude(prelude: Prelude, submission: u64) {
     for (prelude, _) in gone {
         retire(prelude);
     }
+}
+
+/// `VICTORY_OOM_RETRY` (on unless `0`; the retry of VIctory-LITE `bd392f0`
+/// only): a state prelude whose list cannot be made or recorded for
+/// `E_OUTOFMEMORY` gets one [`emergency_reclaim`] and one more try before
+/// the run ends. `0`: it ends at the first failure, as before.
+fn oom_retry() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_OOM_RETRY").is_none_or(|v| v != "0"))
+}
+
+/// Whether `result` failed for want of memory and may be tried once more
+/// ([`oom_retry`]).
+fn retry_for_memory<T>(result: &windows::core::Result<T>) -> bool {
+    oom_retry() && result.as_ref().is_err_and(|e| e.code() == windows::Win32::Foundation::E_OUTOFMEMORY)
+}
+
+/// Lets go at once of what is kept only for reuse ([`oom_retry`]): the idle
+/// host lists (`crate::list::drop_idle`), the spare scratch chunks
+/// ([`SPARE`]; the idle lists' own come back there first), and the free
+/// pooled preludes ([`PRELUDES`], to [`retire`] as [`give_prelude`] does).
+/// At most every 250 ms: callers that come sooner try again without it.
+fn emergency_reclaim(what: &str) {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = coarse_ms();
+    let last = LAST.load(Ordering::Relaxed);
+    if (last != 0 && now < last + 250)
+        || LAST.compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed).is_err()
+    {
+        return;
+    }
+    let lists = crate::list::drop_idle();
+    let chunks: Vec<(Chunk, u64, u64)> = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        spare.bytes = 0;
+        std::mem::take(&mut spare.kept)
+    };
+    let (chunk_count, chunk_bytes) = (chunks.len() as u64, chunks.iter().map(|&(_, size, _)| size).sum::<u64>());
+    // As `take_chunk` and `give_chunks` count them: no longer spare, and gone.
+    ALIVE[3].fetch_sub(chunk_count, Ordering::Relaxed);
+    ALIVE[4].fetch_sub(chunk_bytes, Ordering::Relaxed);
+    ALIVE[1].fetch_sub(chunk_count, Ordering::Relaxed);
+    ALIVE[2].fetch_sub(chunk_bytes, Ordering::Relaxed);
+    drop(chunks);
+    let finished = FINISHED.load(Ordering::Acquire);
+    let preludes: Vec<(Prelude, u64)> = {
+        let mut pool = PRELUDES.lock().unwrap_or_else(|e| e.into_inner());
+        let (free, busy): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut *pool).into_iter().partition(|(_, tag)| prelude_free(*tag, finished));
+        *pool = busy;
+        free
+    };
+    TRIMMED[2].fetch_sub(preludes.len() as u64, Ordering::Relaxed);
+    let prelude_count = preludes.len();
+    for (prelude, _) in preludes {
+        retire(prelude);
+    }
+    tracing::warn!(
+        "out of memory ({what}): dropped {lists} idle host lists, {chunk_count} spare scratch chunks ({} MiB), {prelude_count} pooled preludes; trying once more (VICTORY_OOM_RETRY=0: not)",
+        chunk_bytes >> 20
+    );
 }
 
 /// Timestamps per list (diagnostics); commands past them are not timed.
@@ -4370,18 +4444,7 @@ impl Host {
 
     /// An allocator and a closed list for a prelude.
     fn make_prelude(&self) -> Option<Prelude> {
-        // SAFETY: plain object creation.
-        let made: windows::core::Result<Prelude> = unsafe {
-            (|| {
-                let allocator: ID3D12CommandAllocator =
-                    self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-                let list: ID3D12GraphicsCommandList =
-                    self.device
-                        .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
-                list.Close()?;
-                Ok((allocator, list))
-            })()
-        };
+        let made = self.try_make_prelude();
         LISTS[1].fetch_add(1, Ordering::Relaxed);
         match made {
             Ok(prelude) => Some(prelude),
@@ -4389,6 +4452,38 @@ impl Host {
                 tracing::warn!(error = %e, "no host list for a prelude");
                 None
             }
+        }
+    }
+
+    /// [`HostList::prelude`]'s [`Host::make_prelude`]: on `E_OUTOFMEMORY`,
+    /// one [`emergency_reclaim`] and one more try ([`oom_retry`]).
+    fn make_state_prelude(&self) -> Option<Prelude> {
+        let mut made = self.try_make_prelude();
+        if retry_for_memory(&made) {
+            emergency_reclaim("no host list for a state prelude");
+            made = self.try_make_prelude();
+        }
+        LISTS[1].fetch_add(1, Ordering::Relaxed);
+        match made {
+            Ok(prelude) => Some(prelude),
+            Err(e) => {
+                tracing::warn!(error = %e, "no host list for a prelude");
+                None
+            }
+        }
+    }
+
+    /// The allocator and closed list of [`Host::make_prelude`], or why not.
+    fn try_make_prelude(&self) -> windows::core::Result<Prelude> {
+        // SAFETY: plain object creation.
+        unsafe {
+            let allocator: ID3D12CommandAllocator =
+                self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+            let list: ID3D12GraphicsCommandList =
+                self.device
+                    .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+            list.Close()?;
+            Ok((allocator, list))
         }
     }
 
@@ -6996,13 +7091,13 @@ impl HostList {
         };
         let Some((allocator, list)) = (match &pooled {
             Some(taken) => Some((&taken.0, &taken.1)),
-            None => self.prelude.get_or_init(|| host().and_then(|h| h.make_prelude())).as_ref().map(|(a, l)| (a, l)),
+            None => self.prelude.get_or_init(|| host().and_then(|h| h.make_state_prelude())).as_ref().map(|(a, l)| (a, l)),
         }) else {
             fail(format_args!("no host list for a state prelude"));
         };
         // SAFETY: the prelude is not executing (every submission is waited
         // for); the textures are live.
-        let recorded = unsafe {
+        let record = || unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
                 if !to_copy.is_empty() {
@@ -7017,6 +7112,11 @@ impl HostList {
                 list.Close()
             })
         };
+        let mut recorded = record();
+        if retry_for_memory(&recorded) {
+            emergency_reclaim("a host state prelude did not record");
+            recorded = record();
+        }
         if let Err(e) = recorded {
             fail(format_args!("a host state prelude did not record ({e})"));
         }

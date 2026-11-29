@@ -54,6 +54,13 @@ These are also on in the code unless set to `0`, and each logs one startup line
 - `VICTORY_SLOT_RETIRE`: freed dynamic descriptor slots retire the buffers they
   kept once the recording that used them cannot run again (from VIctory-NVIDIA
   `e164ff4f`).
+- `VICTORY_OOM_RETRY`: when a state prelude's host list cannot be made or
+  recorded with `E_OUTOFMEMORY`, drop the idle host lists, spare scratch chunks
+  and free pooled preludes, and try once more before failing (the retry from
+  VIctory-LITE `bd392f0`).
+- `VICTORY_SEND_SPARE_SMALL`: on a PC with at most 20 GiB of RAM, keep at most
+  128 MiB of submission send spares instead of 768 MiB (from VIctory-NVIDIA
+  `158d3177`).
 
 Console defaults to series-s (pass `--console series-x` to override). The
 launcher cannot pass flags, so it always runs series-s.
