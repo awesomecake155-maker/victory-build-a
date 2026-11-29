@@ -65,6 +65,13 @@ These are also on in the code unless set to `0`, and each logs one startup line
   card's memory in use is within 256 MiB of its budget (or over it), even when
   free space in texture blocks would count as room (from VIctory-NVIDIA
   `de2d4ba1`).
+- `VICTORY_LIMITS_LOG`: every 5 s, beside the card's clock line, one log line
+  of what limits fps: frame ms, GPU busy %, the submitting thread's wait for
+  the card (ms per frame), pipelines still compiling, dropped draws, VRAM and
+  shared memory used/budget, the PC's free RAM and commit left (MB), and one
+  word: `MEMORY-PAGING` (under 1 GB free RAM or under 2 GB commit left), else
+  `SHADERS` (pipelines still compiling), else `GPU` (busy 85 % or more, or
+  the wait a quarter of the frame or more), else `CPU-SUBMIT`. Log only.
 
 `VICTORY_STAGING_SPARES` sets how many empty 64 MiB staging blocks (the PC's
 memory) stay for reuse: `2` by default (from VIctory-NVIDIA `227b7aad`), `8`

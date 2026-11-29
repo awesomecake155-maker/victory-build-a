@@ -869,14 +869,102 @@ fn card_clock_watch(clock: &'static CardClock) {
 }
 
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
-/// frame's time.
-fn card_clock_line(frames: f64, ms: f64) {
-    let [idle, behind, stood] = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+/// frame's time. Returns the totals of the line's time (ms) the card had
+/// nothing of ours queued and the submitting thread stood waiting for it,
+/// for [`limits_line`].
+fn card_clock_line(frames: f64, ms: f64) -> [f64; 2] {
+    let totals = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0);
+    let [idle, behind, stood] = totals.map(|total| total / frames);
     tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms",
         if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 }
+    );
+    [totals[0], totals[2]]
+}
+
+/// `VICTORY_LIMITS_LOG` (on unless `0`): every 5 s, beside the card's clock
+/// line, one log line of what limits the frame rate ([`limits_line`]).
+fn limits_log() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIMITS_LOG").is_none_or(|v| v != "0"))
+}
+
+/// What the frame-rate lines of the last 5 s add up to, for [`limits_line`].
+struct Limits {
+    since: std::time::Instant,
+    frames: f64,
+    /// Wall-clock time of those frames, the card's idle time (nothing of
+    /// ours queued) and the submitting thread's waits for the card, in ms.
+    wall_ms: f64,
+    idle_ms: f64,
+    stood_ms: f64,
+    /// Draws dropped for want of a host pipeline.
+    dropped: u64,
+}
+
+impl Limits {
+    fn new() -> Self {
+        Limits { since: std::time::Instant::now(), frames: 0.0, wall_ms: 0.0, idle_ms: 0.0, stood_ms: 0.0, dropped: 0 }
+    }
+}
+
+/// The PC's physical memory free and what is left to commit (the memory
+/// line's "left to commit"), in bytes, from `GlobalMemoryStatusEx`.
+fn pc_memory_left() -> Option<[u64; 2]> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some([m.ullAvailPhys, m.ullAvailPageFile])
+}
+
+/// The one word of [`limits_line`], first that holds: `MEMORY-PAGING`
+/// (under 1 GB of the PC's memory free or under 2 GB left to commit),
+/// `SHADERS` (host pipelines still being made), `GPU` (the card busy 85 % of
+/// the time or more, or the submitting thread waiting for it a quarter of
+/// the frame or more: VIctory-NVIDIA's thresholds), else `CPU-SUBMIT`.
+fn limits_verdict(free_mb: Option<u64>, commit_left_mb: Option<u64>, compiling: u64, busy_percent: f64, wait_ms: f64, frame_ms: f64) -> &'static str {
+    if free_mb.is_some_and(|mb| mb < 1024) || commit_left_mb.is_some_and(|mb| mb < 2048) {
+        "MEMORY-PAGING"
+    } else if compiling > 0 {
+        "SHADERS"
+    } else if busy_percent >= 85.0 || (frame_ms > 0.0 && wait_ms >= frame_ms * 0.25) {
+        "GPU"
+    } else {
+        "CPU-SUBMIT"
+    }
+}
+
+/// `VICTORY_LIMITS_LOG`'s line for the frames of `l`.
+fn limits_line(l: &Limits) {
+    let per_frame = |ms: f64| if l.frames > 0.0 { ms / l.frames } else { 0.0 };
+    let frame_ms = per_frame(l.wall_ms);
+    let wait_ms = per_frame(l.stood_ms);
+    let busy = if l.wall_ms > 0.0 { (100.0 * (1.0 - l.idle_ms / l.wall_ms)).clamp(0.0, 100.0) } else { 0.0 };
+    let compiling = crate::pipeline::making();
+    let groups = host().and_then(Host::video_memory_groups);
+    let card = |g: usize, i: usize| groups.map_or(0, |v| v[g][i] >> 20);
+    let pc = pc_memory_left();
+    let [free_mb, commit_left_mb] = [0, 1].map(|i| pc.map(|m| m[i] >> 20));
+    let verdict = limits_verdict(free_mb, commit_left_mb, compiling, busy, wait_ms, frame_ms);
+    tracing::info!(
+        "what limits fps (VICTORY_LIMITS_LOG), last {:.1} s, {:.0} frames: {verdict}; frame {frame_ms:.1} ms, GPU busy {busy:.0}%, \
+         submitting thread waiting for the card {wait_ms:.1} ms/frame ({:.0} ms in all), pipelines still compiling {compiling}, \
+         dropped draws {}, VRAM {}/{} MB, shared {}/{} MB (used/budget), PC free RAM {} MB, commit left {} MB",
+        l.since.elapsed().as_secs_f64(),
+        l.frames,
+        l.stood_ms,
+        l.dropped,
+        card(0, 1),
+        card(0, 0),
+        card(1, 1),
+        card(1, 0),
+        free_mb.unwrap_or(0),
+        commit_left_mb.unwrap_or(0)
     );
 }
 
@@ -1060,6 +1148,7 @@ fn create() -> windows::core::Result<Host> {
         tracing::info!("VICTORY_SEND_SPARE_SMALL {}", if send::spare_small() { "on" } else { "off" });
         tracing::info!("VICTORY_ROOM_REAL {}", if crate::resource::room_real() { "on" } else { "off" });
         tracing::info!("VICTORY_STAGING_SPARES {}", crate::pool::staging_spares());
+        tracing::info!("VICTORY_LIMITS_LOG {}", if limits_log() { "on" } else { "off" });
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);
@@ -1174,6 +1263,20 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// `VICTORY_LIMITS_LOG`'s word: memory first, then shaders being made,
+    /// then the card, else the submitting CPU.
+    #[test]
+    fn the_limits_line_names_one_limit() {
+        use super::limits_verdict;
+        assert_eq!(limits_verdict(Some(1023), Some(8000), 3, 99.0, 0.0, 300.0), "MEMORY-PAGING");
+        assert_eq!(limits_verdict(Some(4000), Some(2047), 0, 10.0, 0.0, 300.0), "MEMORY-PAGING");
+        assert_eq!(limits_verdict(Some(1024), Some(2048), 3, 99.0, 0.0, 300.0), "SHADERS");
+        assert_eq!(limits_verdict(Some(4000), Some(8000), 0, 85.0, 0.0, 300.0), "GPU");
+        assert_eq!(limits_verdict(Some(4000), Some(8000), 0, 40.0, 75.0, 300.0), "GPU");
+        assert_eq!(limits_verdict(Some(4000), Some(8000), 0, 40.0, 74.9, 300.0), "CPU-SUBMIT");
+        assert_eq!(limits_verdict(None, None, 0, 0.0, 0.0, 0.0), "CPU-SUBMIT");
+    }
+
     /// A pooled prelude is recorded again only once the submission it ran
     /// in is [`super::PRELUDE_LAG`] behind the last one waited for: never
     /// while it may still run, whatever was finished before it.
@@ -9628,6 +9731,8 @@ struct Meter {
     logged: std::time::Instant,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
+    /// For `VICTORY_LIMITS_LOG` ([`limits_line`]).
+    limits: Limits,
 }
 
 impl Meter {
@@ -9641,6 +9746,7 @@ impl Meter {
             drawn: crate::draw::drawn(),
             logged: now,
             caption: None,
+            limits: Limits::new(),
         }
     }
 
@@ -9681,7 +9787,8 @@ impl Meter {
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
-        let dropped = crate::draw::take_dropped() as f64 / frames;
+        let dropped_draws = crate::draw::take_dropped();
+        let dropped = dropped_draws as f64 / frames;
         let indirect = crate::list::take_indirect() as f64 / frames;
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
@@ -9694,7 +9801,19 @@ impl Meter {
         crate::descriptor::sync_line(frames);
         late_line(frames);
         crate::queue::behind_line(frames);
-        card_clock_line(frames, ms);
+        let [idle_ms, stood_ms] = card_clock_line(frames, ms);
+        if limits_log() {
+            let l = &mut self.limits;
+            l.frames += frames;
+            l.wall_ms += elapsed.as_secs_f64() * 1000.0;
+            l.idle_ms += idle_ms;
+            l.stood_ms += stood_ms;
+            l.dropped += dropped_draws;
+            if l.since.elapsed() >= std::time::Duration::from_secs(5) {
+                limits_line(l);
+                *l = Limits::new();
+            }
+        }
         #[cfg(feature = "diagnostics")]
         spans::line(frames);
         crate::shadow::back_line(frames);
