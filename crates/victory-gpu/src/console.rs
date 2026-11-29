@@ -1,5 +1,5 @@
 //! Which console the title runs on. Titles pick settings (resolution,
-//! memory budgets) by it, so the user chooses; Series X unless told.
+//! memory budgets) by it, so the user chooses; Series S unless told.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -7,8 +7,8 @@ const GIB: usize = 1 << 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Console {
-    #[default]
     SeriesX,
+    #[default]
     SeriesS,
 }
 
@@ -34,7 +34,8 @@ impl Console {
     }
 }
 
-static SERIES_S: AtomicBool = AtomicBool::new(false);
+// Series S until `set` runs.
+static SERIES_S: AtomicBool = AtomicBool::new(true);
 
 /// Set before the title starts.
 pub fn set(console: Console) {

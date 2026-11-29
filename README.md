@@ -11,6 +11,20 @@ Changes in this build:
 - Both are now ON by default. Set `VICTORY_PORT_GUARD=0` or
   `VICTORY_PORT_JOURNAL=0` to disable either one.
 
+### Built-in defaults
+
+Build A sets the run settings from run `20261128-043044-138-a-39572` as defaults
+(`BUILD_A_DEFAULTS` in `apps/victory/src/main.rs`). This lets the XSEmu launcher,
+which cannot pass environment variables, run with the same settings. Each default
+is applied only if that variable is unset, so setting the same variable yourself
+overrides it. `VICTORY_LOG=info` is included, as is `VICTORY_D3D12_DRED=light`,
+which only takes effect in a `diagnostics` build. Paths (`VICTORY_GAME_DIR`,
+`VICTORY_CACHE_DIR`, `VICTORY_DATA_DIR`, `VICTORY_CONFIG`), the replaced stream
+(`VICTORY_REPLACE_STREAMS`), `VICTORY_RENDER_FPS_CSV`, and the port guard/journal
+are not defaults. The port guard and journal are on by default as described above.
+
+Console defaults to series-s (pass `--console series-x` to override).
+
 Upstream range: `accf24b..c0fefb2`. Modified 2026-11-28.
 
 Original README below

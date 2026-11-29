@@ -144,7 +144,7 @@ enum Command {
         #[arg(long)]
         execute: bool,
         /// The console model the title sees (device type, memory).
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
+        #[arg(long, value_enum, default_value_t = Console::SeriesS)]
         console: Console,
         /// Arguments for the title, after `--` (it reads the whole command
         /// line; a title that relaunches itself passes some).
@@ -171,7 +171,68 @@ enum Console {
     SeriesS,
 }
 
+/// Run settings Build A was tested with (run 20261128-043044-138-a-39572). The XSEmu
+/// launcher cannot pass environment variables, so these apply unless the variable is
+/// already set. Paths, the replaced stream, and the port guard/journal are not listed.
+const BUILD_A_DEFAULTS: &[(&str, &str)] = &[
+    ("VICTORY_TEXTURE_NO_WAIT", "1"),
+    ("VICTORY_RELAY", "2"),
+    ("VICTORY_WIDE_BACK", "1"),
+    ("VICTORY_CARD_REHASH_RUNS", "1"),
+    ("VICTORY_JOIN_COPIES", "1"),
+    ("VICTORY_INDIRECT_WINDOW", "1"),
+    ("VICTORY_RELAY_COPY", "1"),
+    ("VICTORY_CARD_STEPS", "2"),
+    ("VICTORY_INDIRECT_BATCH", "2"),
+    ("VICTORY_MAP_THREADS", "1"),
+    ("VICTORY_TITLE_PRIORITIES", "0"),
+    ("VICTORY_CARD_AWAKE", "0"),
+    ("VICTORY_SHOW_AFTER", "1"),
+    ("VICTORY_AMBIENT", "constant:0.1"),
+    ("VICTORY_AMBIENT_AIR", "0.8"),
+    ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
+    ("VICTORY_PORT_CONSTANTS", "1"),
+    ("VICTORY_D3D12_DRED", "light"),
+    ("VICTORY_SKIP_PIPELINES", "none"),
+    ("VICTORY_JOIN_PARTS", "8"),
+    ("VICTORY_UPLOAD_AHEAD", "1"),
+    ("VICTORY_THIN", "0"),
+    ("VICTORY_RT_MISS", "1"),
+    ("VICTORY_PIPELINE_BOOK", "1"),
+    ("VICTORY_MEMORY_CARD_MB", "1024"),
+    ("VICTORY_UPSCALER", "6"),
+    ("VICTORY_DISPLAY_MODE", "1280x720"),
+    ("VICTORY_NO_WATCHDOG", "1"),
+    ("VICTORY_MEMORY_MAP", "1"),
+    ("VICTORY_LOG", "info"),
+    ("VICTORY_TEXTURE_POOL_TRIM", "1"),
+    ("VICTORY_PC_CONTROLS", "1"),
+    ("VICTORY_ALLOC_FAILURES", "1"),
+    ("VICTORY_ALLOCATOR_TRIM", "1"),
+    ("VICTORY_PRELUDE_POOL", "1"),
+    ("VICTORY_SPARE_KEPT_MB", "1024"),
+    ("VICTORY_SCRATCH_POOL_STATS", "1"),
+    ("VICTORY_LIST_IDLE_MOST", "32"),
+    ("VICTORY_CARD_CPU_HEAP", "1"),
+    ("VICTORY_KBM", "1"),
+    ("VICTORY_KBM_LOG", "1"),
+    ("VICTORY_HEAP_BITMAP_SPREAD", "0"),
+];
+
+/// Sets each built-in default whose variable is unset. Runs first in `main`, before
+/// logging starts and before the title is loaded.
+fn apply_build_a_defaults() {
+    for &(name, value) in BUILD_A_DEFAULTS {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: this runs first in `main`, before this crate starts any thread or
+            // reads the environment, so nothing here can read or write it concurrently.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
 fn main() -> Result<()> {
+    apply_build_a_defaults();
     victory_core::logging::init("info");
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
