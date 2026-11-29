@@ -1149,6 +1149,7 @@ fn create() -> windows::core::Result<Host> {
         tracing::info!("VICTORY_ROOM_REAL {}", if crate::resource::room_real() { "on" } else { "off" });
         tracing::info!("VICTORY_STAGING_SPARES {}", crate::pool::staging_spares());
         tracing::info!("VICTORY_LIMITS_LOG {}", if limits_log() { "on" } else { "off" });
+        tracing::info!("VICTORY_SKIP_PIPELINES {}", crate::pipeline::skip_pipelines_line());
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);

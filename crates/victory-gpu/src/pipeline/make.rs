@@ -207,6 +207,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::library::note_used(&p.key);
     }
     if p.made.get().is_none() {
+        // `VICTORY_SKIP_PIPELINES`: never made, so never waited for.
+        if super::creates_skipped(&p.shaders) {
+            return None;
+        }
         start(p, REQUESTED);
         let frame = crate::frame::current();
         let first = match p.waited_frame.compare_exchange(

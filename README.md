@@ -73,6 +73,12 @@ These are also on in the code unless set to `0`, and each logs one startup line
   `SHADERS` (pipelines still compiling), else `GPU` (busy 85 % or more, or
   the wait a quarter of the frame or more), else `CPU-SUBMIT`. Log only.
 
+`VICTORY_SKIP_PIPELINES` (comma-separated 16-digit shader hashes; off unless
+set) works in plain release builds, not only `diagnostics` builds: pipelines
+using those shaders are never made and their draws and dispatches are dropped.
+It logs one startup line, `VICTORY_SKIP_PIPELINES <hashes>` or
+`VICTORY_SKIP_PIPELINES none`.
+
 `VICTORY_STAGING_SPARES` sets how many empty 64 MiB staging blocks (the PC's
 memory) stay for reuse: `2` by default (from VIctory-NVIDIA `227b7aad`), `8`
 as before, at most `16`; unset or not a number means `2`. It logs one startup

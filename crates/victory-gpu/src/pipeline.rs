@@ -660,12 +660,13 @@ pub(crate) fn making() -> u64 {
 static DROPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 /// Shader hashes as printed in the pipeline diagnostics.
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 fn parse_skip_hashes(value: &str) -> Vec<String> {
     value
         .split(',')
         .map(str::trim)
-        .filter(|hash| !hash.is_empty())
+        // `none` (Build A's default) is the empty list, not a bad hash.
+        .filter(|hash| !hash.is_empty() && !hash.eq_ignore_ascii_case("none"))
         .filter_map(|hash| {
             if hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 Some(hash.to_ascii_lowercase())
@@ -680,31 +681,46 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 fn skipped_shader(p: &Pipeline) -> Option<&str> {
     skipped_in(&p.shaders)
 }
 
+/// The shader hashes of `VICTORY_SKIP_PIPELINES` (unset: none), read once.
+/// In every build: their pipelines are not made and their draws and
+/// dispatches are dropped.
+#[cfg(windows)]
+fn skip_hashes() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| {
+        let value = std::env::var("VICTORY_SKIP_PIPELINES").unwrap_or_default();
+        parse_skip_hashes(&value)
+    })
+}
+
+/// For the startup line: the skipped hashes, comma-separated, or `none`.
+#[cfg(windows)]
+pub(crate) fn skip_pipelines_line() -> String {
+    skip_list(skip_hashes())
+}
+
+#[cfg(windows)]
+fn skip_list(hashes: &[String]) -> String {
+    if hashes.is_empty() { "none".to_owned() } else { hashes.join(",") }
+}
+
 /// Whether one of `shaders` is in `VICTORY_SKIP_PIPELINES`: its pipelines are not made at
-/// all (a few hang the driver's compiler and would hold the make queue).
-/// The list is a diagnostics switch, as the dropping of their draws is: a plain build makes them.
-#[cfg(all(windows, feature = "diagnostics"))]
+/// all (a few hang the driver's compiler and would hold the make queue), and
+/// their draws and dispatches are dropped ([`is_skipped`]). Off unless the
+/// variable is set; in plain release builds too.
+#[cfg(windows)]
 pub(crate) fn creates_skipped(shaders: &[Arc<Shader>]) -> bool {
     skipped_in(shaders).is_some()
 }
 
-#[cfg(not(all(windows, feature = "diagnostics")))]
-pub(crate) fn creates_skipped(_: &[Arc<Shader>]) -> bool {
-    false
-}
-
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 fn skipped_in(shaders: &[Arc<Shader>]) -> Option<&str> {
-    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
-    let hashes = HASHES.get_or_init(|| {
-        let value = std::env::var("VICTORY_SKIP_PIPELINES").unwrap_or_default();
-        parse_skip_hashes(&value)
-    });
+    let hashes = skip_hashes();
     if hashes.is_empty() {
         return None;
     }
@@ -714,9 +730,9 @@ fn skipped_in(shaders: &[Arc<Shader>]) -> Option<&str> {
         .map(|shader| shader.hash.as_str())
 }
 
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 pub(crate) fn is_skipped(this: This) -> bool {
-    !this.is_null() && skipped_shader(pipeline(this)).is_some()
+    !this.is_null() && !skip_hashes().is_empty() && skipped_shader(pipeline(this)).is_some()
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
@@ -1002,13 +1018,34 @@ pub fn save_pipeline_cache() {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(windows)]
     #[test]
     fn skip_hashes_accepts_full_hashes_only() {
         assert!(super::parse_skip_hashes(" , ").is_empty());
+        assert!(super::parse_skip_hashes("").is_empty());
+        assert!(super::parse_skip_hashes("none").is_empty());
+        assert!(super::parse_skip_hashes(" NONE ").is_empty());
         assert_eq!(
             super::parse_skip_hashes(" 0123456789ABCDEF, 0123456789abcde, xyz, 0011223344556677,"),
             ["0123456789abcdef", "0011223344556677"]
+        );
+        // The water test's two hashes (VIctory-NVIDIA issue #739).
+        assert_eq!(
+            super::parse_skip_hashes("5dc3b25986622949,6f225b641c5b0708"),
+            ["5dc3b25986622949", "6f225b641c5b0708"]
+        );
+    }
+
+    /// The startup line: the hashes comma-separated, or `none`.
+    #[cfg(windows)]
+    #[test]
+    fn skip_list_is_the_hashes_or_none() {
+        assert_eq!(super::skip_list(&[]), "none");
+        assert_eq!(super::skip_list(&super::parse_skip_hashes("none")), "none");
+        assert_eq!(super::skip_list(&super::parse_skip_hashes(" xyz, ")), "none");
+        assert_eq!(
+            super::skip_list(&super::parse_skip_hashes(" 5DC3B25986622949 , 6f225b641c5b0708")),
+            "5dc3b25986622949,6f225b641c5b0708"
         );
     }
 
