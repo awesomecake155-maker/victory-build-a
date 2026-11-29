@@ -1058,6 +1058,8 @@ fn create() -> windows::core::Result<Host> {
         tracing::info!("VICTORY_SLOT_RETIRE {}", if crate::descriptor::slot_retire() { "on" } else { "off" });
         tracing::info!("VICTORY_OOM_RETRY {}", if oom_retry() { "on" } else { "off" });
         tracing::info!("VICTORY_SEND_SPARE_SMALL {}", if send::spare_small() { "on" } else { "off" });
+        tracing::info!("VICTORY_ROOM_REAL {}", if crate::resource::room_real() { "on" } else { "off" });
+        tracing::info!("VICTORY_STAGING_SPARES {}", crate::pool::staging_spares());
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);

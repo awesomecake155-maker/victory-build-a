@@ -61,6 +61,15 @@ These are also on in the code unless set to `0`, and each logs one startup line
 - `VICTORY_SEND_SPARE_SMALL`: on a PC with at most 20 GiB of RAM, keep at most
   128 MiB of submission send spares instead of 768 MiB (from VIctory-NVIDIA
   `158d3177`).
+- `VICTORY_ROOM_REAL`: textures picked by index get no more room while the
+  card's memory in use is within 256 MiB of its budget (or over it), even when
+  free space in texture blocks would count as room (from VIctory-NVIDIA
+  `de2d4ba1`).
+
+`VICTORY_STAGING_SPARES` sets how many empty 64 MiB staging blocks (the PC's
+memory) stay for reuse: `2` by default (from VIctory-NVIDIA `227b7aad`), `8`
+as before, at most `16`; unset or not a number means `2`. It logs one startup
+line, `VICTORY_STAGING_SPARES <n>`.
 
 Console defaults to series-s (pass `--console series-x` to override). The
 launcher cannot pass flags, so it always runs series-s.

@@ -33,10 +33,28 @@ const SPARE: usize = 2;
 /// The same while the card has room ([`room`]): 4 GiB of them.
 const SPARE_KEPT: usize = 64;
 /// The same of blocks of staging buffers, which are the PC's memory: run
-/// crash-1 held 5.2 GB of them.
-const STAGING_KEPT: usize = 8;
+/// crash-1 held 5.2 GB of them. 2 blocks (128 MiB) by default, as
+/// VIctory-NVIDIA `227b7aad`; `VICTORY_STAGING_SPARES` sets it
+/// ([`staging_spares`]; 8 was the count before).
+const STAGING_KEPT: usize = 2;
+/// The most `VICTORY_STAGING_SPARES` may ask for: 1 GiB of blocks.
+const STAGING_KEPT_MOST: usize = 16;
 /// How many are kept now.
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
+
+/// Empty staging blocks kept (`VICTORY_STAGING_SPARES`, default
+/// [`STAGING_KEPT`], at most [`STAGING_KEPT_MOST`]; `8` as before). Never
+/// more than [`SPARES`] says at the time ([`Pool::rested`]).
+pub(crate) fn staging_spares() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| staging_spares_from(std::env::var("VICTORY_STAGING_SPARES").ok().as_deref()))
+}
+
+/// [`staging_spares`] from the variable's value: unset or not a number,
+/// [`STAGING_KEPT`]; past [`STAGING_KEPT_MOST`], that.
+fn staging_spares_from(value: Option<&str>) -> usize {
+    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(STAGING_KEPT, |n| n.min(STAGING_KEPT_MOST))
+}
 
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
 /// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
@@ -422,11 +440,15 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     }
     // Copies from a buffer begin at multiples of 512.
     let bytes = bytes.next_multiple_of(512);
-    let (piece, memory, again) = lock(&STAGING).take(bytes, 512, now(), || {
-        let (buffer, data) = host.upload_buffer(BLOCK)?;
-        crate::host::name(&buffer, || "staging of textures (a block)".into());
-        Some(Upload(buffer, data))
-    })?;
+    let (piece, memory, again) = {
+        let mut pool = lock(&STAGING);
+        pool.most = staging_spares();
+        pool.take(bytes, 512, now(), || {
+            let (buffer, data) = host.upload_buffer(BLOCK)?;
+            crate::host::name(&buffer, || "staging of textures (a block)".into());
+            Some(Upload(buffer, data))
+        })
+    }?;
     let owned = StagingPiece(piece);
     // SAFETY: the piece lies in the block's mapping.
     let data = unsafe { memory.1.add(piece.start as usize) };
@@ -624,6 +646,17 @@ mod tests {
         assert!(!r.whole(1024));
         r.give(100, 28);
         assert!(r.whole(1024));
+    }
+
+    #[test]
+    fn staging_spares_default_to_two_and_eight_restores_the_old_count() {
+        assert_eq!(staging_spares_from(None), 2);
+        assert_eq!(staging_spares_from(Some("8")), 8);
+        assert_eq!(staging_spares_from(Some(" 0 ")), 0);
+        assert_eq!(staging_spares_from(Some("1000")), STAGING_KEPT_MOST);
+        assert_eq!(staging_spares_from(Some("-1")), 2);
+        assert_eq!(staging_spares_from(Some("eight")), 2);
+        assert_eq!(staging_spares_from(Some("")), 2);
     }
 
     #[test]
