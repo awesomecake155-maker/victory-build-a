@@ -119,9 +119,96 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate),
+        Some(cache) => {
+            let host_wave = victory_shader::emit::host_settings()[0];
+            if !victory_shader::emit::water_tiles_key_applies(host_wave, container) {
+                return cached(cache, &build(), container, translate);
+            }
+            // The water's `_GenerateTiles` (`VICTORY_WATER_TILES`): its own key.
+            let on = victory_shader::emit::water_tiles();
+            let ran = AtomicBool::new(false);
+            let shader = cached(cache, &entry_build(&build(), container, host_wave, on), container, |c: &[u8]| {
+                ran.store(true, Ordering::Relaxed);
+                translate(c)
+            });
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if shader.is_ok() && !ran.load(Ordering::Relaxed) && !SAID.swap(true, Ordering::Relaxed) {
+                tracing::info!("WATER-TILES loaded from cache, rewrite={}", if on { "on" } else { "off" });
+            }
+            shader
+        }
         None => translate(container),
     }
+}
+
+/// The key prefix of `container`'s entry: [`build`] for every container but
+/// the one `VICTORY_WATER_TILES` rewrites on a host of 32-lane waves, whose
+/// key also holds the switch, so that flipping it translates that one again
+/// and no other.
+fn entry_build(build: &[u8; 32], container: &[u8], host_wave: u32, water_tiles: bool) -> [u8; 32] {
+    if !victory_shader::emit::water_tiles_key_applies(host_wave, container) {
+        return *build;
+    }
+    let mut hash = blake3::Hasher::new();
+    hash.update(build);
+    hash.update(b"VICTORY_WATER_TILES=");
+    hash.update(&[u8::from(water_tiles)]);
+    *hash.finalize().as_bytes()
+}
+
+/// The translations this run made (cache misses that ran the translator):
+/// when the first began, how many (and how many of them failed: those are
+/// not cached, so every run makes them again), the time spent in them
+/// (summed over the threads) and when the last ended, in microseconds after
+/// the first began.
+static FIRST_TRANSLATION: OnceLock<std::time::Instant> = OnceLock::new();
+static TRANSLATIONS: AtomicU64 = AtomicU64::new(0);
+static TRANSLATION_FAILS: AtomicU64 = AtomicU64::new(0);
+static TRANSLATING_US: AtomicU64 = AtomicU64::new(0);
+static LAST_TRANSLATION_US: AtomicU64 = AtomicU64::new(0);
+static TRANSLATIONS_SAID: AtomicBool = AtomicBool::new(false);
+
+/// No translation for this long ends the run's first burst of them.
+const TRANSLATIONS_QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Counts one translation that began at `began` and has just ended
+/// (`failed`: it gave no shader).
+fn note_translation(began: std::time::Instant, failed: bool) {
+    let first = *FIRST_TRANSLATION.get_or_init(|| {
+        tracing::info!("shader translation started (the first shader of this run not in the cache)");
+        began
+    });
+    TRANSLATIONS.fetch_add(1, Ordering::Relaxed);
+    if failed {
+        TRANSLATION_FAILS.fetch_add(1, Ordering::Relaxed);
+    }
+    TRANSLATING_US.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+    LAST_TRANSLATION_US.fetch_max(first.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+/// At a present: once a run, when its translations have stopped for
+/// [`TRANSLATIONS_QUIET`], one line of how many there were and how long
+/// they took (the cost of a changed translator on its first launch).
+pub(crate) fn translations_line() {
+    if TRANSLATIONS_SAID.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(first) = FIRST_TRANSLATION.get() else {
+        return;
+    };
+    let last = std::time::Duration::from_micros(LAST_TRANSLATION_US.load(Ordering::Relaxed));
+    if first.elapsed().saturating_sub(last) < TRANSLATIONS_QUIET || TRANSLATIONS_SAID.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    tracing::info!(
+        "shader translation done: {} translated ({} failed) from the first one's start (logged above) to the last one's end, \
+         {:.1} s wall clock, {:.1} s translating summed over threads; none since for {:.0} s",
+        TRANSLATIONS.load(Ordering::Relaxed),
+        TRANSLATION_FAILS.load(Ordering::Relaxed),
+        last.as_secs_f64(),
+        TRANSLATING_US.load(Ordering::Relaxed) as f64 / 1e6,
+        first.elapsed().saturating_sub(last).as_secs_f64()
+    );
 }
 
 /// The cache entry's converter: the build and the container in, the
@@ -141,8 +228,10 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
     }
     fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
         self.ran.store(true, Ordering::Relaxed);
-        let shader = (self.translate)(&input[32..]).map_err(anyhow::Error::msg)?;
-        Ok(encode(&shader))
+        let began = std::time::Instant::now();
+        let shader = (self.translate)(&input[32..]);
+        note_translation(began, shader.is_err());
+        Ok(encode(&shader.map_err(anyhow::Error::msg)?))
     }
 }
 
@@ -427,6 +516,48 @@ mod tests {
         // Failures are not stored.
         let fail = |_: &[u8]| Err::<HostShader, _>("unsupported".to_owned());
         assert!(cached(&cache, &build, b"other", fail).is_err());
+    }
+
+    /// `VICTORY_WATER_TILES` keys the water's `_GenerateTiles` container on
+    /// a host of 32-lane waves, and nothing else.
+    #[test]
+    fn water_tiles_keys_only_its_container_on_wave32() {
+        let build = [7u8; 32];
+        let mut water = b"DXBC".to_vec();
+        water.extend_from_slice(&[
+            0xf5, 0xd1, 0x0c, 0xde, 0x74, 0x33, 0x37, 0x82, 0xf3, 0x0f, 0x9b, 0xb5, 0x56, 0xc0, 0x73, 0xd4,
+        ]);
+        water.extend_from_slice(b"the rest of the container");
+        let mut other = water.clone();
+        other[4] ^= 1;
+        for container in [other.as_slice(), &b"DXBC"[..], &b"a console container"[..]] {
+            for wave in [0, 32, 64] {
+                assert_eq!(entry_build(&build, container, wave, false), build);
+                assert_eq!(entry_build(&build, container, wave, true), build);
+            }
+        }
+        let off = entry_build(&build, &water, 32, false);
+        let on = entry_build(&build, &water, 32, true);
+        assert_ne!(off, on);
+        assert_ne!(off, build);
+        assert_ne!(on, build);
+        assert_eq!(entry_build(&build, &water, 32, true), on, "the same each time");
+        assert_eq!(entry_build(&build, &water, 64, false), build);
+        assert_eq!(entry_build(&build, &water, 64, true), build);
+        // Flipping the switch translates the one container again.
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let runs = AtomicU64::new(0);
+        let translate = |_: &[u8]| {
+            runs.fetch_add(1, Ordering::Relaxed);
+            Ok(shader())
+        };
+        for flag in [false, true, false, true] {
+            for container in [water.as_slice(), other.as_slice()] {
+                assert_eq!(cached(&cache, &entry_build(&build, container, 32, flag), container, translate), Ok(shader()));
+            }
+        }
+        assert_eq!(runs.load(Ordering::Relaxed), 3, "water off, water on, the other once");
     }
 
     fn walk(dir: &std::path::Path) -> Vec<PathBuf> {

@@ -1150,6 +1150,7 @@ fn create() -> windows::core::Result<Host> {
         tracing::info!("VICTORY_STAGING_SPARES {}", crate::pool::staging_spares());
         tracing::info!("VICTORY_LIMITS_LOG {}", if limits_log() { "on" } else { "off" });
         tracing::info!("VICTORY_SKIP_PIPELINES {}", crate::pipeline::skip_pipelines_line());
+        tracing::info!("VICTORY_WATER_TILES {}", if victory_shader::emit::water_tiles() { "on" } else { "off" });
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);

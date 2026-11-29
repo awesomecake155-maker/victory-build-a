@@ -72,6 +72,23 @@ These are also on in the code unless set to `0`, and each logs one startup line
   word: `MEMORY-PAGING` (under 1 GB free RAM or under 2 GB commit left), else
   `SHADERS` (pipelines still compiling), else `GPU` (busy 85 % or more, or
   the wait a quarter of the frame or more), else `CPU-SUBMIT`. Log only.
+- `VICTORY_WATER_TILES`: on a GPU of 32-lane waves (NVIDIA), the water's
+  `CS_TransmissionVolumetrics_GenerateTiles` program reserves one tile slot per
+  lane with its own atomic instead of the console's one wave-wide reservation
+  of 64 lanes, so every water tile lands in exactly one of the two lists the
+  tiled water light (`5dc3b25986622949`, `6f225b641c5b0708`) shades (ported
+  from trustno1-coder/VIctory-NVIDIA `69e7e009`, GPL-3.0-or-later). Only that
+  one shader container is changed, and only its shader cache key holds the
+  switch. The first launch of this build re-translates all shaders once
+  (translator source changed); after that, flipping `VICTORY_WATER_TILES`
+  re-translates only the water container. The run log says
+  `WATER-TILES rewrite applied ...` when it is translated, `WATER-TILES loaded
+  from cache, rewrite=on|off` once a run when it comes from the cache, and
+  `WATER-TILES NOT applied: ...` (a warning; the original shader is used) if
+  the game's shader is not the one expected. Once a run, 30 s after the last
+  shader translation, one line says how many shaders were translated and how
+  long that took (`shader translation done: ...`; its start is the line
+  `shader translation started`).
 
 `VICTORY_SKIP_PIPELINES` (comma-separated 16-digit shader hashes; off unless
 set) works in plain release builds, not only `diagnostics` builds: pipelines

@@ -110,6 +110,7 @@ mod valu_tests;
 mod waterfall_tests;
 #[cfg(all(test, windows))]
 mod wave64_tests;
+mod water_tile_append;
 mod wave;
 
 use crate::dxbc::{Container, FourCC};
@@ -117,6 +118,7 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
+pub use water_tile_append::{key_applies as water_tiles_key_applies, water_tiles};
 pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
@@ -441,7 +443,7 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .part(FourCC::DXIL)
         .or(c.part(FourCC::ACCC))
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    let native = crate::native_programs(dxil.data)?
+    let mut native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
             matches!(
@@ -453,6 +455,17 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
+    // The water's `_GenerateTiles` on a host of 32-lane waves: one tile slot
+    // per lane (`VICTORY_WATER_TILES`, VIctory-NVIDIA `69e7e009`). A program
+    // that is not the one expected is translated as before, not refused.
+    if water_tile_append::applies(water_tiles(), lower::host_max_wave(), &c.digest) {
+        match water_tile_append::rewrite(&mut native) {
+            Ok(()) => tracing::info!(
+                "WATER-TILES rewrite applied (container f5d10cde74333782f30f9bb556c073d4, program 0x377a8d974fb8631f)"
+            ),
+            Err(e) => tracing::warn!("WATER-TILES NOT applied: {e} — original shader used"),
+        }
+    }
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
