@@ -172,8 +172,9 @@ enum Console {
 }
 
 /// Run settings Build A was tested with (run 20261128-043044-138-a-39572). The XSEmu
-/// launcher cannot pass environment variables, so these apply unless the variable is
-/// already set. Paths, the replaced stream, and the port guard/journal are not listed.
+/// launcher only passes path variables (cache, data, config), not tuning settings, so
+/// these apply unless the variable is already set. Paths and the port guard/journal
+/// are not listed.
 const BUILD_A_DEFAULTS: &[(&str, &str)] = &[
     ("VICTORY_TEXTURE_NO_WAIT", "1"),
     ("VICTORY_RELAY", "2"),
@@ -217,6 +218,7 @@ const BUILD_A_DEFAULTS: &[(&str, &str)] = &[
     ("VICTORY_KBM", "1"),
     ("VICTORY_KBM_LOG", "1"),
     ("VICTORY_HEAP_BITMAP_SPREAD", "0"),
+    ("VICTORY_REPLACE_STREAMS", "data.rpf@293433344=..\\data\\kbm\\input_icons_kbm.gfx"),
 ];
 
 /// Sets each built-in default whose variable is unset. Runs first in `main`, before

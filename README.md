@@ -40,10 +40,13 @@ unset, so setting the variable yourself overrides it. The list includes
 `VICTORY_D3D12_DRED=light` is also in the list, but it only takes effect in a
 `diagnostics` build (`--features diagnostics`); a plain release build ignores it.
 
+The KBM icon file must be placed at `<runner>\data\kbm\input_icons_kbm.gfx`
+yourself; it isn't distributed.
+
 These are not defaults: the paths (`VICTORY_GAME_DIR`, `VICTORY_CACHE_DIR`,
-`VICTORY_DATA_DIR`, `VICTORY_CONFIG`), `VICTORY_REPLACE_STREAMS`, and
-`VICTORY_RENDER_FPS_CSV`. The port guard and port journal are not in the list
-either; they are on in the code unless set to `0`.
+`VICTORY_DATA_DIR`, `VICTORY_CONFIG`) and `VICTORY_RENDER_FPS_CSV`. The port
+guard and port journal are not in the list either; they are on in the code
+unless set to `0`.
 
 Console defaults to series-s (pass `--console series-x` to override). The
 launcher cannot pass flags, so it always runs series-s.
