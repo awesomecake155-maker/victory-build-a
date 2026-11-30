@@ -79,6 +79,7 @@ fn build() -> [u8; 32] {
             "VICTORY_RT_MISS",
             // Per-instruction EXEC guards when pruning dead join edges.
             "VICTORY_LANE_GUARDS",
+            "VICTORY_LDS_FIRST_INIT",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
