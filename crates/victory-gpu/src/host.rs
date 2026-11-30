@@ -145,6 +145,28 @@ pub(crate) fn total_physical_ram() -> Option<u64> {
     ok.then_some(m.ullTotalPhys)
 }
 
+/// Whether the PC has little memory (`VICTORY_LOW_RAM=1`, or unset and at
+/// most 20 GiB of RAM; `=0`: never). On those hosts the caches of memory
+/// kept "for later" are smaller: spare scratch chunks ([`spare_kept`]) and
+/// idle host lists ([`crate::list::idle_limits`]).
+/// Ported from edsuuu/VI-BR-PORT 6017d2e8 (GPL-3.0).
+pub(crate) fn low_ram() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        low_ram_from(std::env::var("VICTORY_LOW_RAM").ok().as_deref(), total_physical_ram())
+    })
+}
+
+/// [`low_ram`] from the variable's value and the host's RAM: `1` forces on,
+/// `0` forces off, anything else auto-on at or below 20 GiB.
+fn low_ram_from(env: Option<&str>, total_ram: Option<u64>) -> bool {
+    match env {
+        Some("1") => true,
+        Some("0") => false,
+        _ => total_ram.is_some_and(|total| total <= 20u64 << 30),
+    }
+}
+
 /// A line about where memory is, in every build, at most every 10 s (from
 /// the frame-rate line): the diagnostics build's memory lines cost memory
 /// and time of their own, and the bank runs that ran out were release
@@ -1146,6 +1168,17 @@ fn create() -> windows::core::Result<Host> {
         tracing::info!("VICTORY_SLOT_RETIRE {}", if crate::descriptor::slot_retire() { "on" } else { "off" });
         tracing::info!("VICTORY_OOM_RETRY {}", if oom_retry() { "on" } else { "off" });
         tracing::info!("VICTORY_SEND_SPARE_SMALL {}", if send::spare_small() { "on" } else { "off" });
+        let ram_gib = match total_physical_ram() {
+            Some(bytes) => format!("{}", bytes >> 30),
+            None => "?".into(),
+        };
+        tracing::info!(
+            "VICTORY_LOW_RAM {} (host RAM {} GiB): spare kept {} MiB, idle lists {}",
+            if low_ram() { "on" } else { "off" },
+            ram_gib,
+            spare_kept() >> 20,
+            crate::list::idle_limits().0,
+        );
         tracing::info!("VICTORY_ROOM_REAL {}", if crate::resource::room_real() { "on" } else { "off" });
         tracing::info!("VICTORY_STAGING_SPARES {}", crate::pool::staging_spares());
         tracing::info!("VICTORY_LIMITS_LOG {}", if limits_log() { "on" } else { "off" });
@@ -1265,6 +1298,36 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// `VICTORY_LOW_RAM`: `1` forces on, `0` forces off, otherwise auto at
+    /// or below 20 GiB (edsuuu/VI-BR-PORT 6017d2e8, GPL-3.0).
+    #[test]
+    fn low_ram_follows_the_switch_and_the_hosts_ram() {
+        use super::low_ram_from;
+        assert!(low_ram_from(None, Some(16 << 30)));
+        assert!(low_ram_from(None, Some(20 << 30)));
+        assert!(!low_ram_from(None, Some(24 << 30)));
+        assert!(!low_ram_from(None, Some(32 << 30)));
+        assert!(!low_ram_from(Some("0"), Some(16 << 30)));
+        assert!(low_ram_from(Some("1"), Some(32 << 30)));
+        // RAM that cannot be read is not little, unless forced on.
+        assert!(!low_ram_from(None, None));
+        assert!(low_ram_from(Some("1"), None));
+        // 16 GB as Windows often reports it (less than 16 GiB).
+        assert!(low_ram_from(None, Some(16 * 1000 * 1000 * 1000)));
+    }
+
+    /// An explicit `VICTORY_SPARE_KEPT_MB` wins over [`super::low_ram`].
+    #[test]
+    fn spare_kept_honours_an_explicit_cap() {
+        use super::{SPARE_KEPT, SPARE_KEPT_LOW_RAM, spare_kept_from};
+        assert_eq!(spare_kept_from(None, true), SPARE_KEPT_LOW_RAM);
+        assert_eq!(spare_kept_from(None, false), SPARE_KEPT);
+        assert_eq!(spare_kept_from(Some("128"), true), 128 << 20);
+        assert_eq!(spare_kept_from(Some("2048"), false), 2048 << 20);
+        assert_eq!(spare_kept_from(Some("not-a-number"), true), SPARE_KEPT_LOW_RAM);
+        assert_eq!(spare_kept_from(Some(" 256 "), false), 256 << 20);
+    }
+
     /// `VICTORY_LIMITS_LOG`'s word: memory first, then shaders being made,
     /// then the card, else the submitting CPU.
     #[test]
@@ -2255,21 +2318,28 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 const SCRATCH_FIRST: u64 = 256 << 10;
 /// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 128 << 20;
-/// The same with [`keep_freed`].
+/// The same with [`keep_freed`] (256 MiB with [`low_ram`]).
 const SPARE_KEPT: u64 = 1 << 30;
+/// Spare-chunk cap with [`low_ram`] (edsuuu/VI-BR-PORT 6017d2e8, GPL-3.0).
+const SPARE_KEPT_LOW_RAM: u64 = 256 << 20;
 
 /// [`SPARE_KEPT`], unless `VICTORY_SPARE_KEPT_MB` names another cap (MiB).
 /// At the bank on a 16 GB laptop 315-363 MB of chunks lay spare while
 /// memory ran out; the 128 MB of [`SPARE_MOST`] are what lists take and
-/// give back from frame to frame.
+/// give back from frame to frame. With [`low_ram`] the default is
+/// [`SPARE_KEPT_LOW_RAM`] instead of 1 GiB.
 fn spare_kept() -> u64 {
     static MOST: OnceLock<u64> = OnceLock::new();
     *MOST.get_or_init(|| {
-        std::env::var("VICTORY_SPARE_KEPT_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(SPARE_KEPT, |mb| mb << 20)
+        spare_kept_from(std::env::var("VICTORY_SPARE_KEPT_MB").ok().as_deref(), low_ram())
     })
+}
+
+fn spare_kept_from(env_mb: Option<&str>, low_ram: bool) -> u64 {
+    env_mb
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|mb| mb << 20)
+        .unwrap_or(if low_ram { SPARE_KEPT_LOW_RAM } else { SPARE_KEPT })
 }
 
 /// Whether lists share their scratch chunks: a list takes a chunk when it

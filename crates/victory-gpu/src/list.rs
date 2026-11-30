@@ -232,16 +232,26 @@ static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::ne
 /// their preludes and buffers, 12 % of the submitting thread in the opening,
 /// profile cpu-1), and the most upload memory they may keep
 /// between them (a list keeps scratch chunks over a reset only while lists
-/// do not share them, `VICTORY_SCRATCH_POOL=0`).
+/// do not share them, `VICTORY_SCRATCH_POOL=0`). With
+/// [`crate::host::low_ram`] the list cap is 256 instead of 512; the byte
+/// cap stays 256 MiB. `VICTORY_LIST_IDLE_MOST` still wins.
+/// Ported from edsuuu/VI-BR-PORT 6017d2e8 (GPL-3.0).
 #[cfg(windows)]
-fn idle_limits() -> (usize, u64) {
+pub(crate) fn idle_limits() -> (usize, u64) {
     static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let count = *COUNT.get_or_init(|| {
-        std::env::var("VICTORY_LIST_IDLE_MOST")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(512)
+        idle_limits_from(
+            std::env::var("VICTORY_LIST_IDLE_MOST").ok().as_deref(),
+            crate::host::low_ram(),
+        )
+        .0
     });
+    (count, 256 << 20)
+}
+
+fn idle_limits_from(env_count: Option<&str>, low_ram: bool) -> (usize, u64) {
+    let default = if low_ram { 256 } else { 512 };
+    let count = env_count.and_then(|v| v.trim().parse().ok()).unwrap_or(default);
     (count, 256 << 20)
 }
 
@@ -2544,5 +2554,20 @@ mod tests {
         for object in [buffer, list, allocator] {
             assert_eq!(release(object), 0);
         }
+    }
+
+    /// An explicit `VICTORY_LIST_IDLE_MOST` wins over [`crate::host::low_ram`].
+    /// The byte cap stays 256 MiB (edsuuu/VI-BR-PORT 6017d2e8, GPL-3.0).
+    #[test]
+    fn idle_limits_honour_an_explicit_count() {
+        assert_eq!(idle_limits_from(None, true), (256, 256 << 20));
+        assert_eq!(idle_limits_from(None, false), (512, 256 << 20));
+        assert_eq!(idle_limits_from(Some("128"), true), (128, 256 << 20));
+        assert_eq!(idle_limits_from(Some("1024"), false), (1024, 256 << 20));
+        assert_eq!(
+            idle_limits_from(Some("not-a-number"), true),
+            (256, 256 << 20)
+        );
+        assert_eq!(idle_limits_from(Some(" 64 "), false), (64, 256 << 20));
     }
 }
