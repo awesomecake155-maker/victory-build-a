@@ -437,6 +437,8 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     }
 }
 
+mod water_light_writers;
+
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
@@ -465,6 +467,16 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
             ),
             Err(e) => tracing::warn!("WATER-TILES NOT applied: {e} — original shader used"),
         }
+    }
+    // foxhound 85b56b9: tiles with local lights to the plain list, and every lane of the
+    // tiled light programs stores the column (VICTORY_WATER_LOCAL_PLAIN / VICTORY_WATER_ALL_WRITE).
+    if lower::host_max_wave() == 32 && c.digest == water_tile_append::CONTAINER_ID && water_tile_append::local_plain() {
+        if let Err(e) = water_tile_append::local_to_plain(&mut native) {
+            tracing::warn!("WATER-LOCAL-PLAIN NOT applied: {e}");
+        }
+    }
+    if lower::host_max_wave() == 32 && water_light_writers::on() {
+        water_light_writers::rewrite(&c.digest, &mut native);
     }
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
