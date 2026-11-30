@@ -634,6 +634,7 @@ impl HostPipeline {
                 Err(e) => {
                     let lanes = stages.first().and_then(|(s, _)| s.translated()).and_then(|t| wave_lanes(&t.host.dxil));
                     tracing::warn!(error = %e, ?shaders, wave_lanes = ?lanes, "host pipeline refused");
+                    crate::diag_water::pipeline_failed("host pipeline refused", &format!("{shaders:?}"), "compute", &format!("{e} (wave lanes {lanes:?})"));
                     host.log_messages();
                     return None;
                 }
@@ -784,6 +785,7 @@ impl HostPipeline {
         if made.is_err() && rect_gs.is_some() {
             // The host refused the geometry stage: once more without it.
             tracing::warn!(?shaders, "host pipeline refused with the rectangle geometry stage");
+            crate::diag_water::pipeline_failed("host pipeline refused with the rectangle geometry stage (retried without it)", &format!("{shaders:?}"), "graphics", "");
             host.log_messages();
             desc.GS = D3D12_SHADER_BYTECODE::default();
             rect_gs = None;
@@ -793,6 +795,7 @@ impl HostPipeline {
             Ok(pso) => pso,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host pipeline refused");
+                crate::diag_water::pipeline_failed("host pipeline refused", &format!("{shaders:?}"), "graphics", &e.to_string());
                 host.log_messages();
                 return None;
             }

@@ -1501,6 +1501,7 @@ impl State {
             if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
                 crate::picked::runs_in(list);
             }
+            let diag_context = crate::diag_water::enter(&stage.shader.hash, compute);
             let made = self.tables(
                 list,
                 &t.used,
@@ -1508,6 +1509,7 @@ impl State {
                 &t.host.half_views,
                 compute,
             );
+            drop(diag_context);
             STORES.set(true);
             if made.iter().any(|m| m.1 == u32::MAX) {
                 once!("a draw whose descriptor table found no free slots is dropped");
@@ -2295,6 +2297,7 @@ impl State {
                     again_in = 1;
                 }
                 let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
+                crate::diag_water::texture_changed();
                 if n < 200 || n.is_multiple_of(1000) {
                     // Whether its pages are the title's at other addresses
                     // too: what is written there is told of there alone.
@@ -2303,6 +2306,19 @@ impl State {
                         View::Placed(false, _, desc) => crate::resource::first_mip(&desc),
                         _ => 0,
                     });
+                    // diag-water: what texture it is.
+                    let (described, view_format) = match heap.handle(index).and_then(crate::descriptor::view) {
+                        Some(View::Placed(_, resource, desc)) => (
+                            Some(crate::diag_water::Desc::from_words(&resource)),
+                            desc[0],
+                        ),
+                        Some(View::Shader(object, words)) => (
+                            crate::resource::diag_desc(object as This),
+                            words.map_or(0, |w| w[0]),
+                        ),
+                        _ => (None, 0),
+                    };
+                    let d = described.unwrap_or_default();
                     tracing::warn!(
                         first_level = first,
                         blocks_shown_elsewhere = elsewhere.len(),
@@ -2312,6 +2328,16 @@ impl State {
                         frames_after_upload = frame.saturating_sub(uploaded),
                         looks,
                         changed = n + 1,
+                        frame = crate::diag_water::frame(),
+                        dimension = crate::diag_water::dimension_name(d.dimension),
+                        width = d.width,
+                        height = d.height,
+                        depth_or_array = d.depth_or_array,
+                        mips = d.mips,
+                        format = d.format,
+                        format_name = crate::diag_water::format_name(d.format),
+                        view_format,
+                        layout = format_args!("{:#x}", d.layout),
                         "a texture picked by index changed after its upload with nothing to tell of it: uploaded again"
                     );
                 }
@@ -2623,6 +2649,7 @@ impl State {
         self.window = None;
         if crate::pipeline::is_skipped(self.pipeline as This) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::pipeline::diag_drop(self.pipeline as This, true);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return;
@@ -2651,6 +2678,7 @@ impl State {
                 "a dispatch without a host pipeline dropped"
             );
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::pipeline::diag_drop(self.pipeline as This, true);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -2664,6 +2692,7 @@ impl State {
         }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::pipeline::diag_drop(self.pipeline as This, true);
             // A stage of the structure builder that cannot be bound is a
             // dropped stage: the others stop too.
             if crate::pipeline::is_builder(self.pipeline as This) {
@@ -3053,6 +3082,7 @@ impl State {
             };
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::pipeline::diag_drop(self.pipeline as This, false);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -3146,6 +3176,11 @@ impl State {
             return;
         };
         if let Some(view) = host.mirror(index, handle, true) {
+            if let View::Placed(true, resource, desc) = &view
+                && resource[0] != 1
+            {
+                crate::diag_water::lost_placed_reached(u64::from(desc[10]) | u64::from(desc[11]) << 32);
+            }
             readable(list, u.kind, &view);
             // Up to date by this draw: not the texture pass's to make.
             if crate::descriptor::host::is_texture_view(&view) {
@@ -3593,6 +3628,7 @@ impl State {
         }
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::pipeline::diag_drop(self.pipeline as This, false);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -3698,6 +3734,7 @@ impl State {
         }
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::pipeline::diag_drop(self.pipeline as This, false);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -3785,6 +3822,7 @@ impl State {
     ) -> bool {
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {
+            crate::pipeline::diag_drop(self.pipeline as This, kind == 2);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
@@ -3805,6 +3843,7 @@ impl State {
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
+            crate::pipeline::diag_drop(self.pipeline as This, kind == DISPATCH);
             return false;
         };
         // Indirect rectangles (the title's tiled lighting, 256

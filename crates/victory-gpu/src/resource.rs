@@ -2781,6 +2781,25 @@ pub(crate) fn texture_memory(this: This) -> Option<(*const u8, ResourceDesc)> {
     (r.desc.dimension != BUFFER).then(|| (r.data().cast_const(), r.desc))
 }
 
+/// `this`'s description for the diag-water lines.
+#[cfg(windows)]
+pub(crate) fn diag_desc(this: This) -> Option<crate::diag_water::Desc> {
+    if this.is_null() {
+        return None;
+    }
+    let d = &resource(this).desc;
+    Some(crate::diag_water::Desc {
+        dimension: d.dimension,
+        width: d.width,
+        height: d.height,
+        depth_or_array: d.depth_or_array_size,
+        mips: d.mip_levels,
+        format: d.format,
+        layout: d.layout,
+        flags: d.flags,
+    })
+}
+
 /// A buffer's host memory and size; `None` for textures.
 pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {

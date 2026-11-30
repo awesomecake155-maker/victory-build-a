@@ -146,6 +146,21 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
     }
 }
 
+/// Why a draw or dispatch of `p` was dropped (diag-water, every build).
+pub(crate) fn drop_reason(p: &Pending) -> &'static str {
+    match p.made.get() {
+        Some(Some(_)) => "host pipeline made; the draw could not be bound",
+        None => "host pipeline being made",
+        Some(None) => {
+            if p.shaders.iter().any(|s| matches!(s.translated.get(), Some(None))) {
+                "shader does not translate"
+            } else {
+                "host pipeline refused"
+            }
+        }
+    }
+}
+
 /// The hashes of the shaders `p` is made of.
 pub(crate) fn hashes(p: &Pending) -> String {
     let hashes: Vec<&str> = p.shaders.iter().map(|s| s.hash.as_str()).collect();

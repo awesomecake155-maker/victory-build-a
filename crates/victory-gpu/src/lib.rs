@@ -97,6 +97,7 @@ mod upload;
 mod watch;
 #[cfg(windows)]
 mod texback;
+mod diag_water;
 
 /// Which allocator our own blocks come from when built with `mimalloc`:
 /// mimalloc, whose threads each keep free blocks of their own (the default),

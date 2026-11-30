@@ -176,12 +176,15 @@ impl Shader {
                         samplers = t.host.samplers.len(),
                         "shader translated"
                     ),
-                    Err(e) => tracing::warn!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader does not translate; its pipelines' draws are dropped"
-                    ),
+                    Err(e) => {
+                        tracing::warn!(
+                            stage = self.stage,
+                            hash = %self.hash,
+                            error = %e,
+                            "shader does not translate; its pipelines' draws are dropped"
+                        );
+                        crate::diag_water::pipeline_failed("shader does not translate", &self.hash, self.stage, &e.to_string());
+                    }
                 }
                 done.ok()
             })
@@ -802,6 +805,26 @@ pub(crate) fn with_skip_hashes<T>(hashes: &[&str], f: impl FnOnce() -> T) -> T {
         Ok(v) => v,
         Err(p) => std::panic::resume_unwind(p),
     }
+}
+
+/// A draw or dispatch of `this` dropped (diag-water, every build): counted
+/// by its shaders and why.
+#[cfg(windows)]
+pub(crate) fn diag_drop(this: This, compute: bool) {
+    if !crate::diag_water::on() {
+        return;
+    }
+    if this.is_null() {
+        crate::diag_water::dropped("none".to_owned(), "no pipeline set", compute);
+        return;
+    }
+    let p = pipeline(this);
+    let why = if skipped_shader(p).is_some() {
+        "skipped (VICTORY_SKIP_PIPELINES)"
+    } else {
+        make::drop_reason(&p.host)
+    };
+    crate::diag_water::dropped(make::hashes(&p.host), why, compute);
 }
 
 #[cfg(windows)]

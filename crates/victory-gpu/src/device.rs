@@ -395,6 +395,12 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
             first_points_at = format_args!("{first:x?}"),
             "a pipeline creation method that is not implemented: the title goes without this pipeline"
         );
+        crate::diag_water::pipeline_failed(
+            "pipeline creation method not implemented (E_NOTIMPL)",
+            "unknown (the description's layout is not known)",
+            &format!("device method {SLOT:#x}"),
+            &format!("E_NOTIMPL, call {calls}"),
+        );
     }
     E_NOTIMPL
 }
