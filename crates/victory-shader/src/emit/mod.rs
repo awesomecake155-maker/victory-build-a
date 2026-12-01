@@ -552,9 +552,14 @@ pub fn emit(
                 Some((p, st, io, res))
             })
         };
+        let lane_loops = match &native.io {
+            crate::native::StageIo::Cs(cs) => !(native.wave64 && lower::host_max_wave() == 32)
+                || cs.threads.iter().product::<u32>() == 64,
+            _ => false,
+        };
         let forms = [
             ("without early-outs", form(ir::without_early_outs(p))),
-            ("without skips", form(ir::without_skips(p, false))),
+            ("without skips", form(ir::without_skips_for(p, false, lane_loops))),
         ];
         for (name, f) in &forms {
             if let Some((p, st, io, res)) = f {
@@ -587,7 +592,7 @@ pub fn emit(
                 // lane runs, where the two host waves can exchange.
                 // (`VICTORY_WAVE_DEEP_SKIPS=0` and `VICTORY_WAVE_WIDE=0` turn the two off.)
                 let deep_on = std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0");
-                let deep = if deep_on { form(ir::without_skips(p, true)) } else { None };
+                let deep = if deep_on { form(ir::without_skips_for(p, true, lane_loops)) } else { None };
                 if let Some((p, st, io, res)) = &deep {
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);
@@ -657,7 +662,7 @@ pub fn emit(
         let wide_last = !wide_on && std::env::var_os("VICTORY_WAVE_WIDE").is_none_or(|v| v != "0");
         if wide_last && matches!(&original, Ok((_, Some(64)))) {
             let deep_on = std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0");
-            let deep = if deep_on { form(ir::without_skips(p, true)) } else { None };
+            let deep = if deep_on { form(ir::without_skips_for(p, true, lane_loops)) } else { None };
             let again = wide_form(deep.as_ref().map(|f| &f.0));
             if done(&again) {
                 return again.map(|(shader, _)| shader);

@@ -808,6 +808,12 @@ fn early_out_continuation(p: &Program, b: usize) -> Option<usize> {
 /// That leaves out most of the skips of the title's large lighting programs, whose bodies
 /// are then code every lane runs.
 pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
+    without_skips_for(p, deep, false)
+}
+
+/// `lane_loops`: also keep a skip around a region that reads a lane into the scalars and
+/// has a cycle without a proven exit (only where `widen` can take a kept skip: 64-thread CS).
+pub(crate) fn without_skips_for(p: &Program, deep: bool, lane_loops: bool) -> Option<Program> {
     let n = p.blocks.len();
     // Scalars moved from register to register (a scalar the compiler parked in a VGPR lane
     // comes back by such a move, `unspill`) are the value they copy.
@@ -1057,7 +1063,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             p.blocks[x].insts.iter().any(|i| i.name().starts_with("v_readfirstlane") || i.name().starts_with("v_readlane"))
         });
         let start: State = (first, b, facts);
-        decided_cycle(start.clone())
+        decided_cycle(start.clone()) || lane_loops && reads_lanes && any_cycle(start)
     };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
     let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {
@@ -2051,6 +2057,7 @@ mod tests {
             assert!(without_skips(&until_any_lane, deep).is_none());
             // Not a decided_cycle: the first-lane increment loop's skip is left out.
             assert_eq!(skips(&without_skips(&from_inactive_lane, deep).expect("left out")), 0);
+            assert!(without_skips_for(&from_inactive_lane, deep, true).is_none());
             // With no active lane the comparison clears VCC, so this body executes once.
             assert_eq!(skips(&without_skips(&while_any_lane, deep).expect("safe to enter")), 0);
         }
