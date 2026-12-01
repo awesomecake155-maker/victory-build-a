@@ -2037,7 +2037,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_wave_keeps_its_skip_around_a_loop_that_can_reach_the_watchdog() {
+    fn an_empty_wave_keeps_its_skip_around_a_vccz_loop_that_can_reach_the_watchdog() {
         let vcc = 0x7D88_0000; // v_cmp_gt_u32 vcc, s0, v0
         let until_any_lane = skip(&[vcc, 0xBF86_FFFE], &[]); // s_cbranch_vccz to the compare
         let while_any_lane = skip(&[vcc, 0xBF87_FFFE], &[]); // s_cbranch_vccnz to the compare
@@ -2049,7 +2049,8 @@ mod tests {
         ], &[]);
         for deep in [false, true] {
             assert!(without_skips(&until_any_lane, deep).is_none());
-            assert!(without_skips(&from_inactive_lane, deep).is_none());
+            // Not a decided_cycle: the first-lane increment loop's skip is left out.
+            assert_eq!(skips(&without_skips(&from_inactive_lane, deep).expect("left out")), 0);
             // With no active lane the comparison clears VCC, so this body executes once.
             assert_eq!(skips(&without_skips(&while_any_lane, deep).expect("safe to enter")), 0);
         }
